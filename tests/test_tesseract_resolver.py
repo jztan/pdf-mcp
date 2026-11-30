@@ -191,7 +191,7 @@ def test_pytesseract_path_resolves_tessdata_when_none_given(monkeypatch):
 
     import pytesseract
 
-    def fake_image_to_string(image, lang, config):
+    def fake_image_to_string(image, lang, config, **kwargs):
         seen["config"] = config
         return "text"
 

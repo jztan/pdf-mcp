@@ -271,6 +271,17 @@ def _scan_native_dpi(pdf_path: str, page_num: int) -> "int | None":
         close_pdfium(doc)
 
 
+# Wall-clock limit on one Tesseract run, matching the 600 s per-page limit
+# the multi-page OCR pool already enforces. pytesseract kills the process
+# at the limit and raises RuntimeError, which the OCR workers turn into a
+# failed (retryable) page. Without it, a page that sends Tesseract into an
+# endless loop (several were fixed upstream in 5.5.5) kept a one-page
+# pdf_read_pages(ocr=True) call, and the server-wide PDF lock it holds,
+# alive indefinitely. tesserocr runs in-process and cannot be bounded
+# this way; it is the optional fast-ocr extra and links its own Tesseract.
+OCR_TIMEOUT_SECONDS = 600
+
+
 def ocr_page_text(
     pdf_path: str,
     page_num: int,
@@ -357,7 +368,11 @@ def ocr_page_text(
         else:
             config = f"--tessdata-dir {tessdata}"
     try:
-        return str(pytesseract.image_to_string(image, lang=lang, config=config))
+        return str(
+            pytesseract.image_to_string(
+                image, lang=lang, config=config, timeout=OCR_TIMEOUT_SECONDS
+            )
+        )
     finally:
         if restore[0]:
             if restore[1] is None:

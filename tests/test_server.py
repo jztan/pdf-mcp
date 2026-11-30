@@ -7418,3 +7418,37 @@ class TestBackgroundEmbeddingAfterCorpusCalls:
         )
         pdf_cache_clear(expired_only=False)
         assert stopped == [True]
+
+
+@pytest.mark.skipif(
+    __import__("sys").platform == "win32", reason="the fake Tesseract is a sh script"
+)
+def test_single_page_ocr_hang_fails_that_page_and_frees_the_server(
+    isolated_server, sample_pdf_synthetic_scan, tmp_path, monkeypatch
+):
+    """One page OCRs in the server process while the call holds the PDF
+    lock. A Tesseract that never finishes used to keep the lock forever and
+    block every later tool call; now the page fails at the time limit and
+    the next call runs."""
+    import time
+
+    from pdf_mcp import _core, extractor
+    from pdf_mcp.backend import raster
+    from tests.backend.test_raster import _hanging_tesseract
+
+    exe, tessdata = _hanging_tesseract(tmp_path)
+    monkeypatch.setenv("PDF_MCP_OCR", "pytesseract")
+    monkeypatch.setenv("PDF_MCP_MAX_WORKERS", "1")
+    monkeypatch.setattr(_core, "check_tesseract_available", lambda: None)
+    monkeypatch.setattr(extractor, "find_tesseract", lambda: exe)
+    monkeypatch.setattr(extractor, "_TESSDATA_PATH", tessdata)
+    monkeypatch.setattr(raster, "OCR_TIMEOUT_SECONDS", 1)
+
+    start = time.monotonic()
+    result = pdf_read_pages(sample_pdf_synthetic_scan, "1", ocr=True)
+    assert time.monotonic() - start < 30
+    assert "error" not in result
+    assert result["pages"][0]["source"] == "ocr_failed"
+
+    after = pdf_info(sample_pdf_synthetic_scan)
+    assert "error" not in after

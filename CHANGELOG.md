@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Fixed
+
+- **A hung Tesseract no longer freezes the server.** OCR of a single page
+  (`pdf_read_pages` with `ocr=True` on one page) ran Tesseract with no time
+  limit while holding the server's PDF lock, so a page that sent Tesseract
+  into an endless loop blocked every later tool call until the server was
+  restarted. Every Tesseract run is now stopped after 10 minutes, the same
+  limit multi-page OCR already had, and that page comes back as
+  `source: "ocr_failed"` (not cached, so a later call retries it).
+
 ## [3.8.1] - 2026-11-28
 ### Fixed
 

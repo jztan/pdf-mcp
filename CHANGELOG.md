@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   into an endless loop blocked every later tool call until the server was
   restarted. Every Tesseract run is now stopped after 10 minutes, the same
   limit multi-page OCR already had, and that page comes back as
-  `source: "ocr_failed"` (not cached, so a later call retries it).
+  `source: "ocr_failed"` (not cached, so a later call retries it)
+  ([#107](https://github.com/jztan/pdf-mcp/issues/107)).
 
 ### Security
 

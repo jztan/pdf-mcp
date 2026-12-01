@@ -9,6 +9,8 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - 'requirements*.txt'
+      - 'src/pdf_mcp/tesseract_pins.json'
+      - 'scripts/update_tesseract_pins.py'
   # Every other gate is change-triggered, so a lockfile that stops changing
   # stops being audited. Advisories are published against versions already
   # shipped: the code does not change, the advisory data does. Re-run weekly
@@ -37,3 +39,15 @@ jobs:
       - name: Audit for known vulnerabilities
         # Ignore list lives in scripts/audit.sh so local preflight and CI stay in sync.
         run: uv run bash scripts/audit.sh
+
+  # pip-audit above reads uv.lock only. The portable Tesseract that bundle
+  # installs fetch is a binary pinned in tesseract_pins.json, which no
+  # scanner sees, so fail when a newer pdf-mcp-tesseract release (where
+  # its own weekly upstream watch sends Tesseract security rebuilds) is
+  # published but not pinned here.
+  tesseract-pin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tesseract pin is the latest pdf-mcp-tesseract release
+        run: python3 scripts/update_tesseract_pins.py --check

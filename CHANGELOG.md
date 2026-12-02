@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   indexing failed on any document with a long page (no semantic index at
   all on a set of SEC 10-K filings). pdf-mcp now cuts each text to the
   same 512 tokens the local model embeds, so remote and local vectors
-  still match.
+  still match ([#108](https://github.com/jztan/pdf-mcp/issues/108)).
 
 ### Security
 

@@ -349,7 +349,42 @@ def _l2_normalize(arr: Any) -> Any:
     return arr / np.clip(norms, 1e-12, None)
 
 
-def _encode_remote(texts: list[str]) -> Any:
+def _remote_tokenizer(model_name: str) -> Any:
+    """The tokenizer local fastembed truncates `model_name` inputs with.
+
+    Taken from the loaded fastembed model so the remote path cuts at exactly
+    the token fastembed would (512 for bge-small, special tokens included).
+    """
+    return _get_model(model_name).model.tokenizer
+
+
+def truncate_for_remote(texts: list[str], tokenizer: Any) -> list[str]:
+    """Cut each text to the prefix local fastembed would actually embed.
+
+    fastembed truncates to the tokenizer's max length (512 tokens for
+    bge-small) before encoding, so an over-long page embeds as its first
+    510 word pieces. An OpenAI-compatible server is not required to do the
+    same: llama-server rejects the whole batch with HTTP 500 instead. Each
+    over-long text is therefore cut at the end offset of the last non-special
+    token the tokenizer kept. Greedy WordPiece re-tokenizes that prefix to the
+    same tokens, so the server embeds the same input fastembed does. Texts
+    within the limit are returned unchanged.
+    """
+    out: list[str] = []
+    for text, enc in zip(texts, tokenizer.encode_batch(texts)):
+        if not enc.overflowing:
+            out.append(text)
+            continue
+        ends = [
+            end
+            for (_, end), special in zip(enc.offsets, enc.special_tokens_mask)
+            if not special
+        ]
+        out.append(text[: ends[-1]] if ends else text)
+    return out
+
+
+def _encode_remote(texts: list[str], model_name: str = DEFAULT_MODEL) -> Any:
     import numpy as np  # type: ignore[import-untyped]
 
     if not texts:
@@ -362,6 +397,7 @@ def _encode_remote(texts: list[str]) -> Any:
         )
     from . import remote_embedder
 
+    texts = truncate_for_remote(texts, _remote_tokenizer(model_name))
     arr = remote_embedder.encode(texts, _remote_spec)
     return _l2_normalize(arr)
 
@@ -390,7 +426,7 @@ def encode(texts: list[str], model_name: str) -> Any:
     if not texts:
         return np.empty((0,), dtype=np.float32)
     if _remote_spec is not None:
-        return _encode_remote(texts)
+        return _encode_remote(texts, model_name)
     model = _get_model(model_name)
     if _is_cuda(model):
         vecs = list(model.embed(texts))
@@ -414,5 +450,5 @@ def encode_query(text: str, model_name: str) -> Any:
     # identical here for both backends.
     """
     if _remote_spec is not None:
-        return _encode_remote([text])[0]
+        return _encode_remote([text], model_name)[0]
     return encode([text], model_name)[0]

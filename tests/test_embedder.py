@@ -697,6 +697,36 @@ class TestRemoteDispatch:
         mock_encode.assert_not_called()
         assert result.size == 0
 
+    def test_encode_remote_sends_the_prefix_fastembed_would_embed(self):
+        """An over-512-token page reaches the server already cut to the
+        tokens local fastembed keeps; llama-server otherwise rejects the
+        whole batch with HTTP 500 (0 of 24 10-Ks warmed, 2026-12-02)."""
+        import pdf_mcp.embedder as emb
+
+        tok = emb._remote_tokenizer(DEFAULT)
+        long_page = " ".join(
+            f"revenue{i % 97} grew, net-income fell." for i in range(400)
+        )
+        short = "a short line"
+        emb.configure_remote(self._spec())
+        with patch("pdf_mcp.remote_embedder.encode") as mock_encode:
+            mock_encode.return_value = np.ones((2, 3), dtype=np.float32)
+            emb.encode([long_page, short], DEFAULT)
+        sent = mock_encode.call_args[0][0]
+        assert sent[1] == short
+        assert long_page.startswith(sent[0]) and len(sent[0]) < len(long_page)
+        full, cut = tok.encode(long_page), tok.encode(sent[0])
+        assert full.overflowing and not cut.overflowing
+        assert cut.ids == full.ids
+        assert len(cut.ids) == tok.truncation["max_length"]
+
+    def test_truncate_for_remote_leaves_texts_within_the_limit_alone(self):
+        import pdf_mcp.embedder as emb
+
+        tok = emb._remote_tokenizer(DEFAULT)
+        texts = ["", "hello world", "x " * 500]
+        assert emb.truncate_for_remote(texts, tok) == texts
+
     def test_configure_remote_none_switches_back_to_fastembed(self):
         """configure_remote() is the only thing that switches the path --
         clearing it (None) must restore the fastembed path even for a

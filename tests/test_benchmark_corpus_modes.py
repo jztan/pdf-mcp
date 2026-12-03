@@ -491,3 +491,32 @@ class TestHardwareRunFlags:
         )
         assert args.out_dir == tmp_path
         assert args.warmup_passes == 1
+
+
+class TestQueryEmbedTimer:
+    def test_times_encode_query_and_restores_it(self):
+        import time
+        import types
+
+        from scripts.benchmark_corpus_modes import QueryEmbedTimer
+
+        def slow(text, model):
+            time.sleep(0.02)
+            return text
+
+        mod = types.SimpleNamespace(encode_query=slow)
+        with QueryEmbedTimer(mod) as qt:
+            assert mod.encode_query("q", "m") == "q"
+            mod.encode_query("q", "m")
+        assert mod.encode_query is slow
+        took = qt.take()
+        assert 0.04 <= took < 0.5
+        assert qt.take() == 0.0
+
+    def test_corpus_search_looks_encode_query_up_on_the_module(self):
+        """The timer patches the embedder module attribute; that only
+        measures anything if corpus search reads it at call time."""
+        from pathlib import Path
+
+        src = Path("src/pdf_mcp/tools/corpus_tools.py").read_text(encoding="utf-8")
+        assert "_embedder.encode_query(" in src

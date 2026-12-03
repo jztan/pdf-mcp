@@ -471,6 +471,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="use and keep this directory as the cache instead of a temp dir",
     )
+    ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="write modes_results.{json,md} here instead of --data-dir "
+        "(keeps a scratch run from overwriting the recorded results)",
+    )
+    ap.add_argument(
+        "--warmup-passes",
+        type=int,
+        default=0,
+        help="untimed, unscored passes over every query per mode before the "
+        "timed pass, so first-query cold costs stay out of the latency",
+    )
     return ap
 
 
@@ -577,6 +591,9 @@ def main(argv: list[str] | None = None) -> int:
                 rows: dict[str, dict] = {}
                 times: list[float] = []
                 reported_mode: set[str] = set()
+                for _ in range(args.warmup_passes):
+                    for q in queries["queries"]:
+                        pdf_corpus_search(paths, q["query"], mode=mode, top_k=TOP_K)
                 for q in queries["queries"]:
                     tq = time.perf_counter()
                     res = pdf_corpus_search(paths, q["query"], mode=mode, top_k=TOP_K)
@@ -607,6 +624,9 @@ def main(argv: list[str] | None = None) -> int:
                         "doc_ndcg": graded["doc_ndcg"],
                         "dochit3": graded["dochit3"],
                         "seconds": round(times[-1], 3),
+                        # Ranked (doc, page) list, for top-k overlap
+                        # between runs on different hardware.
+                        "top": [[d, p] for d, p in ranked],
                     }
                 per_mode[mode] = {
                     "search_mode_reported": sorted(reported_mode),
@@ -672,12 +692,15 @@ def main(argv: list[str] | None = None) -> int:
         "environment": env,
         "corpus_docs": len(paths),
         "top_k": TOP_K,
+        "warmup_passes": args.warmup_passes,
         "queries": len(queries["queries"]),
         "summary": summary,
         "single_doc": single,
         "per_query": {m: per_mode[m]["per_query"] for m in MODES},
     }
-    (data / "modes_results.json").write_text(
+    out_dir = args.out_dir or data
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "modes_results.json").write_text(
         json.dumps(out, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
@@ -768,7 +791,7 @@ def main(argv: list[str] | None = None) -> int:
             )
     lines += ["", sanity_note, ""] if sanity_note else ["", ""]
     # Preserve the hand-appended interpretation section across reruns.
-    md_path = data / "modes_results.md"
+    md_path = out_dir / "modes_results.md"
     interp = ""
     if md_path.exists():
         prev = md_path.read_text(encoding="utf-8")

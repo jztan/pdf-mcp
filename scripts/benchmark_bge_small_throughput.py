@@ -160,6 +160,7 @@ def run(
     concurrency_levels: list[int],
     batch_size: int,
     n_texts: int,
+    server_label: str = "remote server",
 ) -> dict[str, Any]:
     chunks, skipped = collect_chunks(base_url)
     if not chunks:
@@ -183,7 +184,7 @@ def run(
         f"(dim={local['dim']})"
     )
 
-    print(f"\n=== remote {model} @ {base_url} (llama-server, Vulkan) ===")
+    print(f"\n=== remote {model} @ {base_url} ({server_label}) ===")
     remote_results = {}
     for conc in concurrency_levels:
         r = run_remote(texts, base_url, model, batch_size, conc)
@@ -197,6 +198,7 @@ def run(
 
     return {
         "base_url": base_url,
+        "server_label": server_label,
         "model": model,
         "n_texts": len(texts),
         "avg_chars": avg_chars,
@@ -216,10 +218,20 @@ def main(argv: "list[str] | None" = None) -> int:
         "--n-texts", type=int, default=0, help="0 = use every collected chunk"
     )
     ap.add_argument("--json", type=Path, default=None, help="dump full results here")
+    ap.add_argument(
+        "--server-label",
+        default="remote server",
+        help="what serves --base-url, for the report (e.g. 'llama-server, Metal')",
+    )
     args = ap.parse_args(argv)
 
     result = run(
-        args.base_url, args.model, args.concurrency, args.batch_size, args.n_texts
+        args.base_url,
+        args.model,
+        args.concurrency,
+        args.batch_size,
+        args.n_texts,
+        args.server_label,
     )
 
     if args.json:

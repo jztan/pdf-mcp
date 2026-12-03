@@ -120,6 +120,45 @@ def apply_cap(corpus_module, total: int) -> None:
     corpus_module.CORPUS_MAX_FILES = max(corpus_module.CORPUS_MAX_FILES, total)
 
 
+class QueryEmbedTimer:
+    """Time spent inside ``pdf_mcp.embedder.encode_query`` while active.
+
+    Corpus search looks ``encode_query`` up on the embedder module at call
+    time, so wrapping the module attribute splits each query's latency into
+    embedding the query (the part an accelerator or remote endpoint can
+    change) and everything else (FTS, vector scan, fusion, excerpts).
+    """
+
+    def __init__(self, module=None):
+        if module is None:
+            from pdf_mcp import embedder as module
+        self._module = module
+        self.seconds = 0.0
+        self._orig = None
+
+    def __enter__(self) -> "QueryEmbedTimer":
+        self._orig = self._module.encode_query
+        orig = self._orig
+
+        def timed(*args, **kwargs):
+            t0 = time.perf_counter()
+            try:
+                return orig(*args, **kwargs)
+            finally:
+                self.seconds += time.perf_counter() - t0
+
+        self._module.encode_query = timed
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._module.encode_query = self._orig
+
+    def take(self) -> float:
+        """Seconds accumulated since the last take(), then reset."""
+        out, self.seconds = self.seconds, 0.0
+        return out
+
+
 def build_ranked(
     matches: list[dict], id_by_path: dict[str, str]
 ) -> list[tuple[str, int]]:
@@ -595,9 +634,13 @@ def main(argv: list[str] | None = None) -> int:
                     for q in queries["queries"]:
                         pdf_corpus_search(paths, q["query"], mode=mode, top_k=TOP_K)
                 for q in queries["queries"]:
-                    tq = time.perf_counter()
-                    res = pdf_corpus_search(paths, q["query"], mode=mode, top_k=TOP_K)
-                    times.append(time.perf_counter() - tq)
+                    with QueryEmbedTimer() as qt:
+                        tq = time.perf_counter()
+                        res = pdf_corpus_search(
+                            paths, q["query"], mode=mode, top_k=TOP_K
+                        )
+                        times.append(time.perf_counter() - tq)
+                    embed_s = qt.take()
                     if "error" in res:
                         print(f"ERROR {mode} {q['id']}: {res['error']}")
                         return 2
@@ -624,6 +667,8 @@ def main(argv: list[str] | None = None) -> int:
                         "doc_ndcg": graded["doc_ndcg"],
                         "dochit3": graded["dochit3"],
                         "seconds": round(times[-1], 3),
+                        # Of which embedding the query (0 in keyword mode).
+                        "query_embed_seconds": round(embed_s, 4),
                         # Ranked (doc, page) list, for top-k overlap
                         # between runs on different hardware.
                         "top": [[d, p] for d, p in ranked],

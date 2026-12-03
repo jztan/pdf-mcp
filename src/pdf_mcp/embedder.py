@@ -359,17 +359,23 @@ def _remote_tokenizer(model_name: str) -> Any:
 
 
 def truncate_for_remote(texts: list[str], tokenizer: Any) -> list[str]:
-    """Cut each text to the prefix local fastembed would actually embed.
+    """Return each text as local fastembed's tokenizer sees it, cut to its limit.
 
-    fastembed truncates to the tokenizer's max length (512 tokens for
-    bge-small) before encoding, so an over-long page embeds as its first
-    510 word pieces. An OpenAI-compatible server is not required to do the
-    same: llama-server rejects the whole batch with HTTP 500 instead. Each
-    over-long text is therefore cut at the end offset of the last non-special
-    token the tokenizer kept. Greedy WordPiece re-tokenizes that prefix to the
-    same tokens, so the server embeds the same input fastembed does. Texts
-    within the limit are returned unchanged.
+    fastembed normalizes text (for bge-small: drop control characters,
+    lowercase, strip accents, space out CJK) and truncates to the
+    tokenizer's max length (512 tokens) before encoding. An OpenAI-compatible
+    server is not required to do the same: llama-server rejects an
+    over-long input with HTTP 500, and it splits words on control
+    characters that fastembed deletes, so raw text cut to 512 fastembed
+    tokens can still be 513+ server tokens (some PDFs extract with stray
+    control characters). Each text is therefore normalized first, then an
+    over-long one is cut at the end offset of the last non-special token
+    the tokenizer kept. Greedy WordPiece re-tokenizes that prefix to the
+    same tokens, so the server embeds the input fastembed does.
     """
+    normalizer = tokenizer.normalizer
+    if normalizer is not None:
+        texts = [normalizer.normalize_str(t) for t in texts]
     out: list[str] = []
     for text, enc in zip(texts, tokenizer.encode_batch(texts)):
         if not enc.overflowing:

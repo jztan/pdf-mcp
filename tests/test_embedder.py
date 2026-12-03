@@ -727,6 +727,23 @@ class TestRemoteDispatch:
         texts = ["", "hello world", "x " * 500]
         assert emb.truncate_for_remote(texts, tok) == texts
 
+    def test_truncate_for_remote_drops_what_fastembed_drops(self):
+        """Control characters (seen in real PDF extraction) are deleted by
+        fastembed's normalizer but split words on llama-server, which pushed
+        texts cut to 512 fastembed tokens to 513-523 server tokens. What is
+        sent must be control-free and tokenize to exactly the ids fastembed
+        embeds for the original text."""
+        import pdf_mcp.embedder as emb
+
+        tok = emb._remote_tokenizer(DEFAULT)
+        noisy = " ".join(f"Café 2GHI\x0b7-\x1c/\x13{i} 中文" for i in range(300))
+        texts = [noisy, "Short\x0bText", "Plain text."]
+        sent = emb.truncate_for_remote(texts, tok)
+        for original, out in zip(texts, sent):
+            assert not any(ord(c) < 32 and c not in "\t\n\r" for c in out)
+            assert not tok.encode(out).overflowing
+            assert tok.encode(out).ids == tok.encode(original).ids
+
     def test_configure_remote_none_switches_back_to_fastembed(self):
         """configure_remote() is the only thing that switches the path --
         clearing it (None) must restore the fastembed path even for a

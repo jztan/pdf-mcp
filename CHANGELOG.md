@@ -20,9 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[embedding] backend = "openai"`, text longer than 512 tokens was sent
   to the endpoint as is, and servers such as llama-server reject it, so
   indexing failed on any document with a long page (no semantic index at
-  all on a set of SEC 10-K filings). pdf-mcp now cuts each text to the
-  same 512 tokens the local model embeds, so remote and local vectors
-  still match ([#108](https://github.com/jztan/pdf-mcp/issues/108)).
+  all on a set of SEC 10-K filings). pdf-mcp now cleans each text the
+  way the local model does (some PDFs extract with stray control
+  characters, which servers split words on) and cuts it to the same 512
+  tokens the local model embeds, so remote and local vectors still match
+  ([#108](https://github.com/jztan/pdf-mcp/issues/108)).
 
 ### Security
 

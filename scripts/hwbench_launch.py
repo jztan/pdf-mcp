@@ -168,6 +168,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
         InstanceType=args.instance_type,
         MinCount=1,
         MaxCount=1,
+        **({"Placement": {"AvailabilityZone": args.az}} if args.az else {}),
         InstanceInitiatedShutdownBehavior="terminate",
         UserData=user_data(
             get, put[results_key], put[progress_key], args.instance_type, args.arm
@@ -253,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     la.add_argument("--arm", required=True, choices=("cpu", "cuda", "remote"))
     la.add_argument("--arch", default="arm64", choices=("arm64", "amd64"))
     la.add_argument("--ami")
+    la.add_argument("--az", help="availability zone (not every zone offers every type)")
     for name in ("status", "fetch"):
         p = sub.add_parser(name)
         p.add_argument("--bucket", required=True)

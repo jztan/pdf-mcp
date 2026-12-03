@@ -73,3 +73,11 @@ class TestLiveCosineParity:
         assert result["n_passages"] >= 20
         assert result["min_cosine"] >= bench.DEFAULT_THRESHOLD
         assert result["verdict"] == "PASS"
+
+
+def test_default_threshold_is_the_products_own_bar():
+    """A looser default would PASS an endpoint that pdf-mcp's startup check
+    (remote_embedding_check) refuses to use."""
+    from pdf_mcp import remote_embedding_check
+
+    assert bench.DEFAULT_THRESHOLD == remote_embedding_check.DEFAULT_THRESHOLD

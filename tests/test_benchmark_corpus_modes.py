@@ -469,3 +469,25 @@ class TestKeywordFirstGuards:
         assert warm_incomplete_error({"warm_complete": False, "unwarmed": 2})
         assert warm_incomplete_error({"unprocessed": []})  # field absent
         assert warm_incomplete_error({"warm_complete": True, "unwarmed": 0}) is None
+
+
+class TestHardwareRunFlags:
+    """Flags the hardware benchmark relies on: a scratch run must not
+    overwrite the recorded results, latency needs a warm-up pass, and the
+    top-k lists must be kept for cross-machine overlap."""
+
+    def test_defaults_keep_the_recorded_behaviour(self):
+        from scripts.benchmark_corpus_modes import build_parser
+
+        args = build_parser().parse_args([])
+        assert args.out_dir is None
+        assert args.warmup_passes == 0
+
+    def test_out_dir_and_warmup_parse(self, tmp_path):
+        from scripts.benchmark_corpus_modes import build_parser
+
+        args = build_parser().parse_args(
+            ["--out-dir", str(tmp_path), "--warmup-passes", "1"]
+        )
+        assert args.out_dir == tmp_path
+        assert args.warmup_passes == 1

@@ -55,7 +55,9 @@ from pdf_mcp.remote_embedder import RemoteSpec, encode as remote_encode  # noqa:
 
 CORPUS_DIR = REPO / "pages" / "corpus"
 DEFAULT_BASE_URL = "http://127.0.0.1:8712/v1"
-DEFAULT_THRESHOLD = 0.99
+# The product's own bar (remote_embedding_check): a looser default here
+# would PASS an endpoint that pdf-mcp itself refuses to use.
+DEFAULT_THRESHOLD = 0.999
 # Cap on chunks per PDF so the passage set stays balanced across the 6
 # corpus documents rather than dominated by whichever has the most pages.
 MAX_CHUNKS_PER_PDF = 6

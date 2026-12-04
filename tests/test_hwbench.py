@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
+import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +34,7 @@ latency = _load("hwbench_latency")
 vectors = _load("hwbench_vectors")
 launch = _load("hwbench_launch")
 scanned = _load("benchmark_scanned_corpus")
+server = _load("hwbench_embed_server")
 
 
 def _pool(prefix: str, pages: list[int]) -> list[dict]:
@@ -152,3 +158,203 @@ class TestUserData:
         assert "hwbench_box.sh 'c8g.2xlarge' 'cpu'" in ud
         assert "--upload-file /root/results.tgz 'PUTRES'" in ud
         assert len(ud.encode()) < 16 * 1024  # EC2 user-data limit, before URLs
+
+
+class TestArmLaunch:
+    def test_cpu_keeps_the_stock_ubuntu_ami_and_arm64_default(self):
+        assert launch.resolve_arch("cpu", None) == "arm64"
+        assert launch.resolve_arch("cpu", "amd64") == "amd64"
+        assert launch.ami_param("cpu", "arm64") == launch.UBUNTU_AMI_PARAM.format(
+            arch="arm64"
+        )
+
+    def test_accelerator_arms_default_to_their_dlami_on_amd64(self):
+        assert launch.resolve_arch("cuda", None) == "amd64"
+        assert launch.resolve_arch("remote", None) == "amd64"
+        cuda = launch.ami_param("cuda", "amd64")
+        neuron = launch.ami_param("remote", "amd64")
+        assert cuda.startswith("/aws/service/deeplearning/ami/x86_64/")
+        assert "nvidia-driver-gpu-ubuntu-24.04" in cuda
+        assert neuron == (
+            "/aws/service/neuron/dlami/pytorch-2.9/ubuntu-24.04/latest/image_id"
+        )
+
+    def test_accelerator_arm_on_arm64_is_refused(self):
+        with pytest.raises(ValueError):
+            launch.resolve_arch("cuda", "arm64")
+        with pytest.raises(ValueError):
+            launch.resolve_arch("remote", "arm64")
+
+    def test_ami_param_override_wins(self):
+        assert launch.ami_param("cuda", "amd64", "/my/param") == "/my/param"
+
+    @pytest.mark.parametrize(
+        "machine,arm", [("g6.xlarge", "cuda"), ("inf2.xlarge", "remote")]
+    )
+    def test_user_data_passes_the_arm_to_the_box(self, machine, arm):
+        ud = launch.user_data("GET", "PUTRES", "PUTLOG", machine, arm)
+        assert f"hwbench_box.sh '{machine}' '{arm}'" in ud
+        assert ud.rstrip().endswith("shutdown -h now")
+
+
+class TestBoxScript:
+    BOX = SCRIPTS / "hwbench_box.sh"
+
+    @pytest.mark.skipif(shutil.which("bash") is None, reason="no bash")
+    def test_parses(self):
+        subprocess.run(["bash", "-n", str(self.BOX)], check=True)
+
+    def test_accelerator_setup_fails_fast_before_setup_done(self):
+        text = self.BOX.read_text(encoding="utf-8")
+        done = text.index("phase setup_done")
+        for check in (
+            "hwbench_warm.py --arm cuda --check-only",
+            "hwbench_warm.py --arm remote --check-only",
+        ):
+            assert text.index(check) < done
+        # cpu and remote pin the CPU path; only cuda may pick the GPU.
+        assert '[ "$ARM" != cuda ] && export PDF_MCP_CUDA=0' in text
+
+
+class TestWarmCheckOnly:
+    def test_indexing_args_required_without_check_only(self):
+        with pytest.raises(SystemExit) as exc:
+            warm.main(["--arm", "cpu"])
+        assert exc.value.code == 2
+
+
+def _fake_tokenize(texts):
+    """[CLS]=101 + one id per word + [SEP]=102, no truncation (the server's
+    own clip must handle over-long inputs)."""
+    return [[101] + [1000 + len(w) for w in t.split()] + [102] for t in texts]
+
+
+def _fake_run(ids, mask):
+    """A stand-in model whose CLS state depends only on unmasked tokens, as
+    a real encoder's does: [sum of ids, token count, first id, 1]."""
+    m = mask.astype(np.float64)
+    return np.stack(
+        [(ids * m).sum(1), m.sum(1), ids[:, 0].astype(np.float64), np.ones(len(ids))],
+        axis=1,
+    )
+
+
+def _fake_embedder(rows=4, buckets=(8, 16, 512)):
+    return server.Embedder(
+        _fake_tokenize, _fake_run, rows=rows, buckets=buckets, pad_id=0, sep_id=102
+    )
+
+
+class TestEmbedServerLogic:
+    def test_clip_keeps_sep_and_limit(self):
+        ids = [101] + list(range(1, 700)) + [102]
+        out = server.clip_ids(ids, 512, 102)
+        assert len(out) == 512 and out[0] == 101 and out[-1] == 102
+        assert server.clip_ids([101, 5, 102], 512, 102) == [101, 5, 102]
+
+    def test_plan_sorts_by_length_and_picks_smallest_bucket(self):
+        packs = server.plan([3, 20, 7, 500, 9], rows=2, buckets=(8, 16, 32, 512))
+        assert packs == [([3, 1], 512), ([4, 2], 16), ([0], 8)]
+        covered = sorted(i for idx, _ in packs for i in idx)
+        assert covered == [0, 1, 2, 3, 4]
+
+    def test_plan_refuses_a_text_over_the_largest_bucket(self):
+        with pytest.raises(ValueError):
+            server.plan([513], rows=4, buckets=(512,))
+
+    def test_pack_pads_masks_and_fills_dummy_rows(self):
+        ids, mask = server.pack([[101, 7, 102], [101, 102]], [1, 0], 4, 8, 0)
+        assert ids.shape == mask.shape == (4, 8)
+        assert ids.dtype == np.int64
+        assert ids[0].tolist()[:2] == [101, 102] and mask[0].sum() == 2
+        assert ids[1].tolist()[:3] == [101, 7, 102] and mask[1].sum() == 3
+        assert mask[2].tolist() == [1, 0, 0, 0, 0, 0, 0, 0]  # dummy, never all-zero
+
+    def test_cls_pooling_and_l2_normalisation(self):
+        hidden = np.zeros((2, 5, 3), dtype=np.float32)
+        hidden[0, 0] = [3, 4, 0]
+        hidden[1, 0] = [0, 0, 2]
+        hidden[:, 1:] = 9.0  # non-CLS tokens must not leak into the vector
+        vecs = server.l2_normalize(server.cls_pool(hidden))
+        np.testing.assert_allclose(vecs, [[0.6, 0.8, 0.0], [0.0, 0.0, 1.0]])
+        np.testing.assert_allclose(np.linalg.norm(vecs, axis=1), 1.0)
+
+    def test_embed_keeps_input_order_and_padding_does_not_change_vectors(self):
+        texts = ["a bb ccc", "dddd", "e " * 12, "ff gg"]
+        emb = _fake_embedder()
+        vecs, tokens = emb.embed(texts)
+        assert vecs.shape == (4, 4)
+        assert tokens == sum(len(t) for t in _fake_tokenize(texts))
+        for i, t in enumerate(texts):
+            alone, _ = _fake_embedder(rows=1, buckets=(512,)).embed([t])
+            np.testing.assert_allclose(vecs[i], alone[0], rtol=1e-6)
+
+    def test_over_long_input_is_cut_not_failed(self):
+        vecs, tokens = _fake_embedder().embed(["w " * 3000, "short"])
+        assert vecs.shape == (2, 4) and tokens == 512 + 3
+
+    def test_parse_request(self):
+        assert server.parse_request(b'{"input": "one"}') == ["one"]
+        assert server.parse_request(b'{"input": ["a", "b"], "model": "m"}') == [
+            "a",
+            "b",
+        ]
+        for bad in (b'{"input": []}', b'{"input": [1]}', b"{}", b"[]"):
+            with pytest.raises(ValueError):
+                server.parse_request(bad)
+        with pytest.raises(ValueError):
+            server.parse_request(b"not json")
+
+
+class TestEmbedServerHttp:
+    @pytest.fixture
+    def url(self):
+        info = {"model": "bge-small-en-v1.5", "backend": "fake"}
+        httpd = server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), server.make_handler(_fake_embedder(), info)
+        )
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        yield f"http://127.0.0.1:{httpd.server_address[1]}"
+        httpd.shutdown()
+        httpd.server_close()
+
+    @staticmethod
+    def _post(url, payload: bytes):
+        req = urllib.request.Request(
+            url + "/v1/embeddings",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_openai_shape(self, url):
+        status, body = self._post(url, json.dumps({"input": ["x y", "z"]}).encode())
+        assert status == 200
+        assert body["object"] == "list"
+        assert [d["index"] for d in body["data"]] == [0, 1]
+        assert all(d["object"] == "embedding" for d in body["data"])
+        assert len(body["data"][0]["embedding"]) == 4
+        assert body["usage"]["prompt_tokens"] == body["usage"]["total_tokens"] == 7
+
+    def test_bad_request_is_400_with_message(self, url):
+        status, body = self._post(url, b'{"input": []}')
+        assert status == 400 and "input" in body["error"]["message"]
+
+    def test_health(self, url):
+        with urllib.request.urlopen(url + "/health", timeout=10) as r:
+            assert json.loads(r.read())["ok"] is True
+
+    def test_pdf_mcp_remote_client_reads_the_response(self, url):
+        from pdf_mcp import remote_embedder
+
+        spec = remote_embedder.RemoteSpec(
+            base_url=url + "/v1", model="bge-small-en-v1.5"
+        )
+        vecs = np.asarray(remote_embedder.encode(["one two", "three"], spec))
+        assert vecs.shape == (2, 4)
+        np.testing.assert_allclose(np.linalg.norm(vecs, axis=1), 1.0, rtol=1e-6)

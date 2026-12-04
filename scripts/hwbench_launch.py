@@ -19,6 +19,8 @@ runs: delete it afterwards (`aws s3 rb s3://BUCKET --force`).
 Run (needs AWS credentials and boto3: `uv run --extra bedrock ...`):
   scripts/hwbench_launch.py stage --bucket B --units U.json --ref R.npy
   scripts/hwbench_launch.py launch --bucket B --instance-type c8g.2xlarge --arm cpu
+  scripts/hwbench_launch.py launch --bucket B --instance-type g6.xlarge --arm cuda
+  scripts/hwbench_launch.py launch --bucket B --instance-type inf2.xlarge --arm remote
   scripts/hwbench_launch.py status --bucket B --instance-type c8g.2xlarge
   scripts/hwbench_launch.py fetch --bucket B --instance-type c8g.2xlarge --out DIR
 """
@@ -45,6 +47,19 @@ UBUNTU_AMI_PARAM = (
     "/aws/service/canonical/ubuntu/server/24.04/stable/current/"
     "{arch}/hvm/ebs-gp3/ami-id"
 )
+# Per-arm public SSM parameters for the AMI, all Ubuntu 24.04 and all with a
+# /dev/sda1 root of at most VOLUME_GB. cuda: NVIDIA driver, no frameworks
+# (the box installs onnxruntime-gpu and the CUDA 12 wheels itself). remote:
+# the Neuron PyTorch 2.9 DLAMI, because PyTorch 2.9 is the last torch-neuronx
+# on PyTorch/XLA, whose torch_neuronx.trace is the Inf2 inference path; the
+# newer TorchNeuron (PyTorch 2.13+) targets Trn2 and Trn3.
+ARM_AMI_PARAMS = {
+    "cuda": "/aws/service/deeplearning/ami/x86_64/"
+    "base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id",
+    "remote": "/aws/service/neuron/dlami/pytorch-2.9/ubuntu-24.04/latest/image_id",
+}
+# Accelerator AMIs are x86_64 only, and so are g6 and inf2.
+ARM_ARCH = {"cpu": "arm64", "cuda": "amd64", "remote": "amd64"}
 FIN = "benchmark_data/financial_reports"
 FIN_FILES = ("manifest.json", "answerability_questions.json", "fidelity_questions.json")
 
@@ -66,6 +81,22 @@ curl -fsS -X PUT --upload-file /root/results.tgz '{results_url}'
 curl -fsS -X PUT --upload-file /root/results/phases.log '{progress_url}'
 shutdown -h now
 """
+
+
+def resolve_arch(arm: str, arch: str | None) -> str:
+    """The arch to launch: --arch if given, else the arm's default. An
+    accelerator arm on arm64 has no AMI, so it is refused up front."""
+    arch = arch or ARM_ARCH[arm]
+    if arm != "cpu" and arch != "amd64":
+        raise ValueError(f"arm {arm} needs --arch amd64, not {arch}")
+    return arch
+
+
+def ami_param(arm: str, arch: str, override: str | None = None) -> str:
+    """The SSM parameter holding the AMI id for this arm."""
+    if override:
+        return override
+    return ARM_AMI_PARAMS.get(arm) or UBUNTU_AMI_PARAM.format(arch=arch)
 
 
 def _s3():
@@ -155,13 +186,14 @@ def cmd_launch(args: argparse.Namespace) -> int:
         )
         for k in (results_key, progress_key)
     }
+    try:
+        arch = resolve_arch(args.arm, args.arch)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    param = ami_param(args.arm, arch, args.ami_param)
     ssm = boto3.client("ssm", region_name=REGION)
-    ami = (
-        args.ami
-        or ssm.get_parameter(Name=UBUNTU_AMI_PARAM.format(arch=args.arch))["Parameter"][
-            "Value"
-        ]
-    )
+    ami = args.ami or ssm.get_parameter(Name=param)["Parameter"]["Value"]
     ec2 = boto3.client("ec2", region_name=REGION)
     resp = ec2.run_instances(
         ImageId=ami,
@@ -193,7 +225,12 @@ def cmd_launch(args: argparse.Namespace) -> int:
     iid = resp["Instances"][0]["InstanceId"]
     print(
         json.dumps(
-            {"instance_id": iid, "ami": ami, "instance_type": args.instance_type}
+            {
+                "instance_id": iid,
+                "ami": ami,
+                "ami_param": None if args.ami else param,
+                "instance_type": args.instance_type,
+            }
         )
     )
     return 0
@@ -252,8 +289,13 @@ def main(argv: list[str] | None = None) -> int:
     la.add_argument("--bucket", required=True)
     la.add_argument("--instance-type", required=True)
     la.add_argument("--arm", required=True, choices=("cpu", "cuda", "remote"))
-    la.add_argument("--arch", default="arm64", choices=("arm64", "amd64"))
-    la.add_argument("--ami")
+    la.add_argument(
+        "--arch",
+        choices=("arm64", "amd64"),
+        help="default: arm64 for cpu, amd64 for cuda and remote",
+    )
+    la.add_argument("--ami", help="an AMI id; skips the SSM lookup")
+    la.add_argument("--ami-param", help="SSM parameter for the AMI id")
     la.add_argument("--az", help="availability zone (not every zone offers every type)")
     for name in ("status", "fetch"):
         p = sub.add_parser(name)

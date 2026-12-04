@@ -14,6 +14,17 @@
 # $PROGRESS_URL when set), so setup time and each step's wall time come from
 # the box's own clock. The last line is "<epoch> done" on success or
 # "<epoch> failed <phase>" on the first setup error.
+#
+# The accelerator arms add setup phases before setup_done, so their setup
+# fails fast (inside the 1 h debug cap) instead of timing a CPU fallback:
+#   cuda    (g6, Deep Learning Base GPU AMI) swaps onnxruntime for
+#           onnxruntime-gpu of the same version plus the CUDA 12 runtime
+#           wheels it needs, sets PDF_MCP_CUDA=1, and checks that the CUDA
+#           provider is really active.
+#   remote  (inf2, Neuron PyTorch 2.9 DLAMI) compiles bge-small for
+#           Inferentia2 in the AMI's torch-neuronx venv, serves it with
+#           scripts/hwbench_embed_server.py on 127.0.0.1, points pdf-mcp at
+#           it and checks that the remote backend passed its startup check.
 set -uo pipefail
 MACHINE=$1 ARM=$2
 W=$HOME/work R=$HOME/results
@@ -32,8 +43,10 @@ trap fail ERR
 run() { "$@" || echo "$(date +%s) warn $PHASE exit $?" | tee -a "$R/phases.log"; }
 
 phase packages
-sudo apt-get update -qq
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tesseract-ocr tesseract-ocr-eng >/dev/null
+# The DLAMIs can still hold the apt lock from first-boot upgrades: wait for it.
+APT_WAIT="-o DPkg::Lock::Timeout=900"
+sudo apt-get $APT_WAIT update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get $APT_WAIT install -y -qq tesseract-ocr tesseract-ocr-eng >/dev/null
 tesseract --version > "$R/tesseract.txt" 2>&1
 dpkg-query -W tesseract-ocr libtesseract5 >> "$R/tesseract.txt" || true
 curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null
@@ -47,7 +60,55 @@ python3 scripts/hwbench_corpus.py verify "$W/timing_corpus.json" "$W/timing"
 phase uv_sync
 uv sync --frozen -q
 export OMP_THREAD_LIMIT=1 PDF_MCP_BACKGROUND_EMBED=0 PDF_MCP_CACHE_TTL=8760
-[ "$ARM" = cpu ] && export PDF_MCP_CUDA=0
+[ "$ARM" != cuda ] && export PDF_MCP_CUDA=0
+
+if [ "$ARM" = cuda ]; then
+  phase cuda_setup
+  nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$R/accel.txt"
+  # onnxruntime-gpu 1.21 to 1.26 on PyPI is built for CUDA 12.x and cuDNN 9;
+  # the same version as the locked onnxruntime keeps the engine identical.
+  ORT=$(uv pip show onnxruntime | awk '/^Version:/{print $2}')
+  [ -n "$ORT" ]
+  uv pip uninstall -q onnxruntime
+  uv pip install -q "onnxruntime-gpu==$ORT" nvidia-cublas-cu12 nvidia-cuda-runtime-cu12 \
+    nvidia-cufft-cu12 nvidia-curand-cu12 nvidia-cudnn-cu12
+  uv pip list 2>/dev/null | grep -iE "^(onnxruntime|fastembed|nvidia)" >> "$R/accel.txt" || true
+  # uv run would re-sync the venv and put the CPU onnxruntime back.
+  export UV_NO_SYNC=1 PDF_MCP_CUDA=1
+  phase cuda_check
+  uv run python scripts/hwbench_warm.py --arm cuda --check-only | tee -a "$R/accel.txt"
+fi
+
+if [ "$ARM" = remote ]; then
+  phase neuron_setup
+  NVENV=/opt/aws_neuronx_venv_pytorch_2_9
+  NPY="env PATH=$NVENV/bin:/opt/aws/neuron/bin:$PATH $NVENV/bin/python"
+  EMBED_PORT=8090
+  test -x "$NVENV/bin/python"
+  $NPY -c "import transformers" 2>/dev/null || $NPY -m pip install -q "transformers<5"
+  { /opt/aws/neuron/bin/neuron-ls || true
+    $NPY -m pip list 2>/dev/null | grep -iE "^(neuron|torch|transformers|libneuronxla)" || true
+  } > "$R/accel.txt" 2>&1
+  phase neuron_compile
+  timeout 2700 $NPY scripts/hwbench_embed_server.py compile --out "$W/neuron_model" \
+    > "$R/neuron_compile.log" 2>&1
+  cp "$W/neuron_model/meta.json" "$R/neuron_meta.json"
+  phase neuron_serve
+  nohup $NPY scripts/hwbench_embed_server.py serve --backend neuron \
+    --model-dir "$W/neuron_model" --port "$EMBED_PORT" > "$R/embed_server.log" 2>&1 &
+  EMBED_PID=$!
+  for _ in $(seq 1 120); do
+    curl -fsS -m 5 "http://127.0.0.1:$EMBED_PORT/health" > "$R/embed_health.json" 2>/dev/null && break
+    kill -0 "$EMBED_PID" 2>/dev/null || break
+    sleep 5
+  done
+  curl -fsS -m 5 "http://127.0.0.1:$EMBED_PORT/health" > "$R/embed_health.json"
+  mkdir -p "$HOME/.config/pdf-mcp"
+  printf '[embedding]\nbackend = "openai"\nbase_url = "http://127.0.0.1:%s/v1"\nmodel = "bge-small-en-v1.5"\n' \
+    "$EMBED_PORT" > "$HOME/.config/pdf-mcp/config.toml"
+  phase remote_check
+  uv run python scripts/hwbench_warm.py --arm remote --check-only | tee -a "$R/accel.txt"
+fi
 uv run python -c "import json,sys; sys.path.insert(0,'scripts'); from bench_env import environment; print(json.dumps(environment()))" > "$R/env.json"
 { echo "machine=$MACHINE arm=$ARM nproc=$(nproc)"; lscpu; } > "$R/cpu.txt"
 cat "$W"/timing/corpus/*.pdf "$W"/timing/held/*.pdf > /dev/null  # first read off a fresh EBS volume is slow

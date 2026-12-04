@@ -10,6 +10,11 @@ endpoint that failed its startup check) can never be timed as the arm.
 
 Run:
   uv run python scripts/hwbench_warm.py --arm cpu --cache-dir C --out J.json PDF_DIR
+  uv run python scripts/hwbench_warm.py --arm cuda --check-only
+
+--check-only loads the model (or runs the remote startup check), prints the
+active path and exits 0 or 2 without indexing: the box runs it as a setup
+step, so a wrong path fails setup instead of every measured step.
 
 Exit codes: 0 every doc indexed, 1 some doc skipped or unprocessed,
 2 wrong active path or setup error.
@@ -53,13 +58,17 @@ def unit_count(db_path: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     t_start = time.perf_counter()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("folder")
+    ap.add_argument("folder", nargs="?")
     ap.add_argument("--arm", required=True, choices=ARMS)
-    ap.add_argument("--cache-dir", required=True)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--cache-dir")
+    ap.add_argument("--out")
     ap.add_argument("--label", default="")
+    ap.add_argument("--check-only", action="store_true")
     args = ap.parse_args(argv)
-    os.environ["PDF_MCP_CACHE_DIR"] = args.cache_dir
+    if not args.check_only and not (args.folder and args.cache_dir and args.out):
+        ap.error("folder, --cache-dir and --out are required unless --check-only")
+    if args.cache_dir:
+        os.environ["PDF_MCP_CACHE_DIR"] = args.cache_dir
     os.environ.setdefault("PDF_MCP_BACKGROUND_EMBED", "0")
 
     from bench_env import environment
@@ -83,6 +92,10 @@ def main(argv: list[str] | None = None) -> int:
     if active != args.arm:
         print(f"ERROR: arm {args.arm} but the active path is {active} {providers}")
         return 2
+    if args.check_only:
+        check = getattr(setup.check_result, "reason", None)
+        print(json.dumps({"active": active, "providers": providers, "check": check}))
+        return 0
 
     files = sorted(glob.glob(os.path.join(args.folder, "*.pdf")))
     res = corpus.resolve_corpus(files, recursive=False, check_path=cfg.check_path)

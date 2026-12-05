@@ -191,6 +191,14 @@ class TestUserData:
         assert "--upload-file /root/results.tgz 'PUTRES'" in ud
         assert len(ud.encode()) < 16 * 1024  # EC2 user-data limit, before URLs
 
+    def test_steps_default_to_all_and_pass_through(self):
+        ud = launch.user_data("GET", "PUTRES", "PUTLOG", "c8g.2xlarge", "cpu")
+        assert "hwbench_box.sh 'c8g.2xlarge' 'cpu' 'all'" in ud
+        ud = launch.user_data(
+            "GET", "PUTRES", "PUTLOG", "c8g.2xlarge", "cpu", "latency"
+        )
+        assert "hwbench_box.sh 'c8g.2xlarge' 'cpu' 'latency'" in ud
+
 
 class TestArmLaunch:
     def test_cpu_keeps_the_stock_ubuntu_ami_and_arm64_default(self):
@@ -244,6 +252,18 @@ class TestBoxScript:
         for script in (self.BOX, self.BOX.with_name("hwbench_mac.sh")):
             text = script.read_text(encoding="utf-8").replace("\r\n", "\n")
             subprocess.run(["bash", "-n"], input=text, text=True, check=True)
+
+    def test_latency_steps_skip_everything_but_index_and_latency(self):
+        text = self.BOX.read_text(encoding="utf-8")
+        body = text[text.index("phase setup_done") :]
+        guarded = body.split('if [ "$STEPS" = all ]; then')
+        assert len(guarded) == 3  # recheck, then incremental..ocr
+        assert "phase index" in guarded[0]
+        assert "phase latency" in guarded[1].split("fi\n", 1)[1]
+        assert "phase recheck" in guarded[1].split("fi\n", 1)[0]
+        tail = guarded[2].split("\nfi\n", 1)[0]
+        for step in ("incremental", "vectors", "ocr"):
+            assert f"phase {step}" in tail
 
     def test_accelerator_setup_fails_fast_before_setup_done(self):
         text = self.BOX.read_text(encoding="utf-8")

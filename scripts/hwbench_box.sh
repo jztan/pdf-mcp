@@ -6,9 +6,11 @@
 # the query texts, the vector sample and its reference vectors); the
 # user-data then uploads ~/results and shuts the box down.
 #
-# usage: hwbench_box.sh MACHINE ARM
+# usage: hwbench_box.sh MACHINE ARM [STEPS]
 #   MACHINE  label for the results (e.g. c8g.2xlarge)
 #   ARM      cpu | cuda | remote (the embedding path hwbench_warm must see)
+#   STEPS    all (default) | latency: setup, index and latency only, for a
+#            rerun of the per-stage search timing without the OCR hours
 #
 # Every phase writes "<epoch> <phase>" to results/phases.log (and PUTs it to
 # $PROGRESS_URL when set), so setup time and each step's wall time come from
@@ -26,7 +28,8 @@
 #           scripts/hwbench_embed_server.py on 127.0.0.1, points pdf-mcp at
 #           it and checks that the remote backend passed its startup check.
 set -uo pipefail
-MACHINE=$1 ARM=$2
+MACHINE=$1 ARM=$2 STEPS=${3:-all}
+case $STEPS in all|latency) ;; *) echo "ERROR: STEPS $STEPS"; exit 2 ;; esac
 W=$HOME/work R=$HOME/results
 mkdir -p "$W" "$R"
 exec > >(tee -a "$R/run.log") 2>&1
@@ -118,14 +121,17 @@ phase index
 run uv run python scripts/hwbench_warm.py --arm "$ARM" --label "$MACHINE" \
   --cache-dir "$W/c_timing" --out "$R/index.json" "$W/timing/corpus"
 
+if [ "$STEPS" = all ]; then
 phase recheck
 run uv run python scripts/hwbench_warm.py --arm "$ARM" --label "$MACHINE" \
   --cache-dir "$W/c_timing" --out "$R/recheck.json" "$W/timing/corpus"
+fi
 
 phase latency
 run uv run python scripts/hwbench_latency.py --label "$MACHINE" --cache-dir "$W/c_timing" \
   --queries "$W/queries.json" --out "$R/latency.json" "$W/timing/corpus"
 
+if [ "$STEPS" = all ]; then
 phase incremental
 cp "$W"/timing/held/*.pdf "$W/timing/corpus/"
 run uv run python scripts/hwbench_warm.py --arm "$ARM" --label "$MACHINE" \
@@ -140,6 +146,7 @@ run uv run python scripts/benchmark_scanned_corpus.py score --arm scanned \
   --warm-args '{"ocr": "auto"}' --no-embeddings --fresh --mode keyword \
   --label "ocr-$MACHINE"
 run cp benchmark_data/financial_reports/scanned_corpus_ocr-"$MACHINE"_keyword.json "$R/ocr.json"
+fi
 
 trap - ERR
 phase done

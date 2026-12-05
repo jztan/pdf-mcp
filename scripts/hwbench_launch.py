@@ -65,7 +65,12 @@ FIN_FILES = ("manifest.json", "answerability_questions.json", "fidelity_question
 
 
 def user_data(
-    payload_url: str, results_url: str, progress_url: str, machine: str, arm: str
+    payload_url: str,
+    results_url: str,
+    progress_url: str,
+    machine: str,
+    arm: str,
+    steps: str = "all",
 ) -> str:
     """The boot script: run the box script, always upload the results, stop."""
     return f"""#!/bin/bash
@@ -73,7 +78,7 @@ shutdown -h +{MAX_LIFETIME_MIN}
 export HOME=/root PROGRESS_URL='{progress_url}'
 mkdir -p /root/work /root/results
 curl -fsS '{payload_url}' | tar -x -C /root/work \\
-  && bash /root/work/pdf-mcp/scripts/hwbench_box.sh '{machine}' '{arm}' \\
+  && bash /root/work/pdf-mcp/scripts/hwbench_box.sh '{machine}' '{arm}' '{steps}' \\
   || echo "$(date +%s) failed boot" >> /root/results/phases.log
 cp /var/log/cloud-init-output.log /root/results/ 2>/dev/null
 tar -czf /root/results.tgz -C /root results
@@ -203,7 +208,12 @@ def cmd_launch(args: argparse.Namespace) -> int:
         **({"Placement": {"AvailabilityZone": args.az}} if args.az else {}),
         InstanceInitiatedShutdownBehavior="terminate",
         UserData=user_data(
-            get, put[results_key], put[progress_key], args.instance_type, args.arm
+            get,
+            put[results_key],
+            put[progress_key],
+            args.instance_type,
+            args.arm,
+            args.steps,
         ),
         BlockDeviceMappings=[
             {
@@ -297,6 +307,13 @@ def main(argv: list[str] | None = None) -> int:
     la.add_argument("--ami", help="an AMI id; skips the SSM lookup")
     la.add_argument("--ami-param", help="SSM parameter for the AMI id")
     la.add_argument("--az", help="availability zone (not every zone offers every type)")
+    la.add_argument(
+        "--steps",
+        choices=("all", "latency"),
+        default="all",
+        help="latency: setup, index and latency only (no recheck, incremental,"
+        " vectors or OCR)",
+    )
     for name in ("status", "fetch"):
         p = sub.add_parser(name)
         p.add_argument("--bucket", required=True)

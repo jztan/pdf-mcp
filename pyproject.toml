@@ -109,8 +109,9 @@ dependencies = [
     # Floor 13.0.0 clears 41 advisories in 12.3.0's image parsers and encoders.
     "pillow>=13.0.0",
     # Pulled in transitively via huggingface-hub; floor to clear
-    # CVE-2026-112907, CVE-2026-112913 and CVE-2026-112940.
-    "filelock>=4.2.1",
+    # CVE-2026-112907, CVE-2026-112913 and CVE-2026-112940 (4.2.1), and the
+    # 30 GitHub advisories against filelock below 4.3.0 (2026-12-05).
+    "filelock>=4.3.0",
     # Pure-Python Snowball stemmers (no C extension), used by the optional
     # [fts].language = "de" German FTS mirror index in cache.py.
     "snowballstemmer>=2.2.0",

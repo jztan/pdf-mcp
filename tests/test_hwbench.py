@@ -232,10 +232,15 @@ class TestArmLaunch:
 class TestBoxScript:
     BOX = SCRIPTS / "hwbench_box.sh"
 
-    @pytest.mark.skipif(shutil.which("bash") is None, reason="no bash")
+    # The scripts run only on a Linux box and the Mac. On the Windows runner
+    # `bash` exits 1 with no syntax error even on stdin (the WSL launcher),
+    # so the Linux and macOS jobs carry this check.
+    @pytest.mark.skipif(
+        sys.platform == "win32" or shutil.which("bash") is None,
+        reason="needs a POSIX bash",
+    )
     def test_parses(self):
-        # Through stdin: Windows bash cannot open a D:\\ path, and a CRLF
-        # checkout is not what the Linux box runs.
+        # LF endings: a CRLF checkout is not what the box runs.
         for script in (self.BOX, self.BOX.with_name("hwbench_mac.sh")):
             text = script.read_text(encoding="utf-8").replace("\r\n", "\n")
             subprocess.run(["bash", "-n"], input=text, text=True, check=True)

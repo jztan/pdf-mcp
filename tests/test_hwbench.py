@@ -112,6 +112,38 @@ class TestLatencySummary:
         assert s["p50_s"] == 0.2
         assert s["query_embed_mean_s"] == 0.01
         assert s["rest_p50_s"] == pytest.approx(0.19)
+        assert s["max_s"] == 0.3 and s["p99_s"] == 0.3
+
+
+class TestLatencyStages:
+    def test_split_separates_gpu_able_from_cpu_work(self):
+        r = latency.split_query(
+            1.0,
+            {
+                "keyword_s": 0.5,
+                "vector_scan_s": 0.1,
+                "excerpt_build_s": 0.3,
+                "query_embed_s": 0.01,
+                "excerpt_embed_s": 0.2,
+            },
+        )
+        assert r["embedding_s"] == 0.21
+        assert r["other_s"] == pytest.approx(0.09)
+
+    def test_stage_timer_times_and_restores(self):
+        import types
+
+        mod = types.SimpleNamespace(f=lambda: 7)
+        with latency.StageTimer(mod, "f") as t:
+            assert mod.f() == 7
+        assert t.take() >= 0.0
+        assert mod.f() == 7 and not hasattr(mod.f, "__wrapped__")
+
+    def test_stage_names_exist_in_corpus_tools(self):
+        from pdf_mcp.tools import corpus_tools
+
+        for _, attr in latency.STAGES:
+            assert callable(getattr(corpus_tools, attr))
 
 
 class TestCosineReport:

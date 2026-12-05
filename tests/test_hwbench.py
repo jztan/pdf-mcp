@@ -234,7 +234,11 @@ class TestBoxScript:
 
     @pytest.mark.skipif(shutil.which("bash") is None, reason="no bash")
     def test_parses(self):
-        subprocess.run(["bash", "-n", str(self.BOX)], check=True)
+        # Through stdin: Windows bash cannot open a D:\\ path, and a CRLF
+        # checkout is not what the Linux box runs.
+        for script in (self.BOX, self.BOX.with_name("hwbench_mac.sh")):
+            text = script.read_text(encoding="utf-8").replace("\r\n", "\n")
+            subprocess.run(["bash", "-n"], input=text, text=True, check=True)
 
     def test_accelerator_setup_fails_fast_before_setup_done(self):
         text = self.BOX.read_text(encoding="utf-8")

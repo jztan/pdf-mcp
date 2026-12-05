@@ -112,9 +112,11 @@ PDF_MCP_CACHE_MAX_MB=2048
 
 # Max worker processes for parallel OCR / rendering in pdf_read_pages and
 # for corpus warm extraction. Default: auto = min(cpu_count, pages, 16) for
-# OCR / rendering; corpus warm extracts at most 8 docs at a time for text and
-# 4 with embeddings, and background OCR on corpus warm uses at most 4
-# processes (all also bounded by cpu_count). A value can lower these caps
+# OCR / rendering; corpus warm extracts text at most 8 docs at a time (a
+# warm with embeddings extracts every doc's text first at this cap, then
+# embeds in the server process; only the single-pass path caps at 4), and
+# background OCR on corpus warm uses at most 4 processes (all also bounded
+# by cpu_count). A value can lower these caps
 # but not raise them. Set to 1 to force sequential; corpus warm then extracts
 # in-process and cannot stop mid-document at its time budget.
 PDF_MCP_MAX_WORKERS=8
@@ -230,8 +232,11 @@ missing, wrong series) can pass the provider check and fail on the first
 encode instead; the error names the kernel, and reinstalling the runtime
 wheels for your CUDA series is the fix.
 
-Apple Silicon is not covered: the CoreML provider in the standard wheel
-gives no speedup on the shipped model. What the CPU path does instead is
+Apple Silicon has no in-process GPU path: the CoreML provider in the
+standard wheel gives no speedup on the shipped model. To embed on the Mac's
+GPU, run the model in llama-server on Metal and point pdf-mcp at it (see
+[Apple Silicon GPU (Metal) with llama-server](#apple-silicon-gpu-metal-with-llama-server)).
+On the CPU path, what pdf-mcp does instead is
 keep its batches small: texts are sorted by length and embedded 16 at a
 time, so onnxruntime pads each sub-batch to a near neighbour rather than to
 the longest page in a 24-page warm group. On an M4 Pro that is 1.37x
@@ -344,6 +349,72 @@ never crashes and never silently serves vectors from the wrong space. This
 check cannot be turned off: since a verified endpoint's vectors and local
 fastembed's share the same cache rows, an unverified endpoint would corrupt
 that shared cache rather than just its own.
+
+### Apple Silicon GPU (Metal) with llama-server
+
+On an Apple Silicon Mac, the remote backend above can run the embedding
+model on the Mac's own GPU: llama.cpp's `llama-server` serves bge-small on
+Metal, and pdf-mcp talks to it over loopback. Measured on an M4 Pro (14
+cores, 24 GB), indexing 104 PDFs (3,010 pages, 14,819 embedding units) took
+169 s this way against 453 s on the CPU path, 2.7x faster end to end and
+3.5x on the embedding stage, single runs. The startup check below measured
+cosine 0.9999, and 2,000 sampled units matched local fastembed at a
+minimum cosine of 0.99979.
+
+Requires pdf-mcp 3.8.2 or later. Earlier versions sent text over 512
+tokens to the server as is, llama-server rejected it, and a warm skipped
+every document with a long page
+([#108](https://github.com/jztan/pdf-mcp/issues/108)).
+
+1. Install llama.cpp (Homebrew builds it with Metal):
+
+   ```bash
+   brew install llama.cpp
+   ```
+
+2. Download the bge-small Q8_0 GGUF (36.8 MB):
+
+   ```bash
+   mkdir -p ~/models
+   curl -L -o ~/models/bge-small-en-v1.5-q8_0.gguf \
+     https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/main/bge-small-en-v1.5-q8_0.gguf
+   ```
+
+   The file measured here had SHA-256
+   `ec38e8da142596baa913124ae50550de284b6916bf59577ef2f0cb9660c2f514`.
+
+3. Start the server, and leave it running while pdf-mcp uses it:
+
+   ```bash
+   llama-server -m ~/models/bge-small-en-v1.5-q8_0.gguf \
+     --embeddings --pooling cls -ub 512 -b 512 -ngl 99 \
+     --host 127.0.0.1 --port 8091
+   ```
+
+   `--pooling cls` matches fastembed's pooling, so the vectors pass the
+   startup check, `-ub 512 -b 512` lets a full 512-token text fit in one
+   batch, and `-ngl 99` puts every layer on the GPU. Any free port works;
+   bind to `127.0.0.1` so only this Mac can reach it.
+
+4. Point pdf-mcp at it in `~/.config/pdf-mcp/config.toml`:
+
+   ```toml
+   [embedding]
+   backend = "openai"
+   base_url = "http://127.0.0.1:8091/v1"
+   model = "bge-small-en-v1.5"
+   ```
+
+5. Restart your MCP client so pdf-mcp reloads the config. `server_info`
+   then reports `embedding_backend: "openai"`. If llama-server is not
+   running, or serves a different model or pooling, the startup check
+   logs a warning and pdf-mcp falls back to local fastembed on the CPU for
+   that session, so search keeps working at CPU speed.
+
+Vectors from Metal and from fastembed share one cache (see above), so you
+can switch between the two without re-indexing. The model file is 8-bit
+rather than the ONNX build fastembed uses, which is why its cosine floor
+sits slightly lower than the CUDA path's.
 
 ### Docker deployment notes
 

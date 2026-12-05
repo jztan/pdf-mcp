@@ -120,6 +120,45 @@ def apply_cap(corpus_module, total: int) -> None:
     corpus_module.CORPUS_MAX_FILES = max(corpus_module.CORPUS_MAX_FILES, total)
 
 
+class QueryEmbedTimer:
+    """Time spent inside ``pdf_mcp.embedder.encode_query`` while active.
+
+    Corpus search looks ``encode_query`` up on the embedder module at call
+    time, so wrapping the module attribute splits each query's latency into
+    embedding the query (the part an accelerator or remote endpoint can
+    change) and everything else (FTS, vector scan, fusion, excerpts).
+    """
+
+    def __init__(self, module=None):
+        if module is None:
+            from pdf_mcp import embedder as module
+        self._module = module
+        self.seconds = 0.0
+        self._orig = None
+
+    def __enter__(self) -> "QueryEmbedTimer":
+        self._orig = self._module.encode_query
+        orig = self._orig
+
+        def timed(*args, **kwargs):
+            t0 = time.perf_counter()
+            try:
+                return orig(*args, **kwargs)
+            finally:
+                self.seconds += time.perf_counter() - t0
+
+        self._module.encode_query = timed
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._module.encode_query = self._orig
+
+    def take(self) -> float:
+        """Seconds accumulated since the last take(), then reset."""
+        out, self.seconds = self.seconds, 0.0
+        return out
+
+
 def build_ranked(
     matches: list[dict], id_by_path: dict[str, str]
 ) -> list[tuple[str, int]]:
@@ -471,6 +510,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="use and keep this directory as the cache instead of a temp dir",
     )
+    ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="write modes_results.{json,md} here instead of --data-dir "
+        "(keeps a scratch run from overwriting the recorded results)",
+    )
+    ap.add_argument(
+        "--warmup-passes",
+        type=int,
+        default=0,
+        help="untimed, unscored passes over every query per mode before the "
+        "timed pass, so first-query cold costs stay out of the latency",
+    )
     return ap
 
 
@@ -577,10 +630,17 @@ def main(argv: list[str] | None = None) -> int:
                 rows: dict[str, dict] = {}
                 times: list[float] = []
                 reported_mode: set[str] = set()
+                for _ in range(args.warmup_passes):
+                    for q in queries["queries"]:
+                        pdf_corpus_search(paths, q["query"], mode=mode, top_k=TOP_K)
                 for q in queries["queries"]:
-                    tq = time.perf_counter()
-                    res = pdf_corpus_search(paths, q["query"], mode=mode, top_k=TOP_K)
-                    times.append(time.perf_counter() - tq)
+                    with QueryEmbedTimer() as qt:
+                        tq = time.perf_counter()
+                        res = pdf_corpus_search(
+                            paths, q["query"], mode=mode, top_k=TOP_K
+                        )
+                        times.append(time.perf_counter() - tq)
+                    embed_s = qt.take()
                     if "error" in res:
                         print(f"ERROR {mode} {q['id']}: {res['error']}")
                         return 2
@@ -607,6 +667,11 @@ def main(argv: list[str] | None = None) -> int:
                         "doc_ndcg": graded["doc_ndcg"],
                         "dochit3": graded["dochit3"],
                         "seconds": round(times[-1], 3),
+                        # Of which embedding the query (0 in keyword mode).
+                        "query_embed_seconds": round(embed_s, 4),
+                        # Ranked (doc, page) list, for top-k overlap
+                        # between runs on different hardware.
+                        "top": [[d, p] for d, p in ranked],
                     }
                 per_mode[mode] = {
                     "search_mode_reported": sorted(reported_mode),
@@ -672,12 +737,15 @@ def main(argv: list[str] | None = None) -> int:
         "environment": env,
         "corpus_docs": len(paths),
         "top_k": TOP_K,
+        "warmup_passes": args.warmup_passes,
         "queries": len(queries["queries"]),
         "summary": summary,
         "single_doc": single,
         "per_query": {m: per_mode[m]["per_query"] for m in MODES},
     }
-    (data / "modes_results.json").write_text(
+    out_dir = args.out_dir or data
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "modes_results.json").write_text(
         json.dumps(out, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
@@ -768,7 +836,7 @@ def main(argv: list[str] | None = None) -> int:
             )
     lines += ["", sanity_note, ""] if sanity_note else ["", ""]
     # Preserve the hand-appended interpretation section across reruns.
-    md_path = data / "modes_results.md"
+    md_path = out_dir / "modes_results.md"
     interp = ""
     if md_path.exists():
         prev = md_path.read_text(encoding="utf-8")

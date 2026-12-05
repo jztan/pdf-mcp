@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.8.2] - 2026-12-05
+### Fixed
+
+- **A hung Tesseract no longer freezes the server.** OCR of a single page
+  (`pdf_read_pages` with `ocr=True` on one page) ran Tesseract with no time
+  limit while holding the server's PDF lock, so a page that sent Tesseract
+  into an endless loop blocked every later tool call until the server was
+  restarted. Every Tesseract run is now stopped after 10 minutes, the same
+  limit multi-page OCR already had, and that page comes back as
+  `source: "ocr_failed"` (not cached, so a later call retries it)
+  ([#107](https://github.com/jztan/pdf-mcp/issues/107)).
+- **The remote embedding backend now handles long pages.** With
+  `[embedding] backend = "openai"`, text longer than 512 tokens was sent
+  to the endpoint as is, and servers such as llama-server reject it, so
+  indexing failed on any document with a long page (no semantic index at
+  all on a set of SEC 10-K filings). pdf-mcp now cleans each text the
+  way the local model does (some PDFs extract with stray control
+  characters, which servers split words on) and cuts it to the same 512
+  tokens the local model embeds, so remote and local vectors still match
+  ([#108](https://github.com/jztan/pdf-mcp/issues/108)).
+
+### Security
+
+- **The zero-install OCR fallback now uses Tesseract 5.5.5** (was 5.5.2).
+  Tesseract 5.5.3 to 5.5.5 fix 29 security advisories, including memory
+  errors and endless loops on crafted images in its layout analysis,
+  which a scanned page of an untrusted PDF can reach. This affects only
+  bundle installs that fetched pdf-mcp's portable Tesseract; a Tesseract
+  you installed yourself is used as before. The new copy downloads on the
+  first OCR call after upgrading, and OCR output on the test scans is
+  unchanged word for word.
+
 ## [3.8.1] - 2026-11-28
 ### Fixed
 

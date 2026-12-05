@@ -186,3 +186,66 @@ def test_ocr_works_when_tessdata_path_contains_a_space(tmp_path, monkeypatch):
     assert_non_empty(text.strip(), "ocr text with spaced tessdata path")
     assert len(text.split()) > 80, "OCR returned implausibly little text"
     assert "TESSDATA_PREFIX" not in os.environ, "env var must be restored"
+
+
+def _hanging_tesseract(tmp_path):
+    """A fake Tesseract that answers --version and --list-langs like the
+    real one but never finishes an OCR run, standing in for a crafted page
+    that sends Tesseract into an endless loop."""
+    exe = tmp_path / "tesseract"
+    exe.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        '  --version) echo "tesseract 5.5.5"; exit 0 ;;\n'
+        '  --list-langs) echo "List of available languages (1):"; echo eng;'
+        " exit 0 ;;\n"
+        "esac\n"
+        "exec sleep 120\n"
+    )
+    exe.chmod(0o755)
+    tessdata = tmp_path / "tessdata"
+    tessdata.mkdir()
+    (tessdata / "eng.traineddata").write_bytes(b"")
+    return str(exe), str(tessdata)
+
+
+def test_ocr_passes_its_time_limit_to_pytesseract(tmp_path, monkeypatch):
+    """Every OCR run carries a time limit, so a hung Tesseract is killed
+    instead of holding the server's PDF lock indefinitely."""
+    import pytesseract
+
+    from pdf_mcp.backend import raster
+
+    seen: dict[str, object] = {}
+
+    def fake_image_to_string(image, **kwargs):
+        seen.update(kwargs)
+        return "text"
+
+    monkeypatch.setenv("PDF_MCP_OCR", "pytesseract")
+    monkeypatch.setattr(pytesseract, "image_to_string", fake_image_to_string)
+    scan = _make_image_only_pdf(tmp_path)
+    assert ocr_page_text(str(scan), 0, tessdata=str(tmp_path)) == "text"
+    assert seen.get("timeout") == raster.OCR_TIMEOUT_SECONDS
+    assert raster.OCR_TIMEOUT_SECONDS > 0
+
+
+@pytest.mark.skipif(
+    __import__("sys").platform == "win32", reason="the fake Tesseract is a sh script"
+)
+def test_a_hung_tesseract_is_killed_at_the_time_limit(tmp_path, monkeypatch):
+    import time
+
+    from pdf_mcp import extractor
+    from pdf_mcp.backend import raster
+
+    exe, tessdata = _hanging_tesseract(tmp_path)
+    monkeypatch.setenv("PDF_MCP_OCR", "pytesseract")
+    monkeypatch.setattr(extractor, "find_tesseract", lambda: exe)
+    monkeypatch.setattr(raster, "OCR_TIMEOUT_SECONDS", 1)
+    scan = _make_image_only_pdf(tmp_path)
+
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match="timeout"):
+        ocr_page_text(str(scan), 0, tessdata=tessdata)
+    assert time.monotonic() - start < 15

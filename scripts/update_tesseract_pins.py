@@ -3,7 +3,12 @@
 Run by hand when adopting a new Tesseract release, never at pdf-mcp release
 time:
 
-    python scripts/update_tesseract_pins.py tesseract-5.5.2-pdfmcp1
+    python scripts/update_tesseract_pins.py tesseract-5.5.5-pdfmcp1
+
+`--check` (run weekly by dependency-review.yml) exits 1 when a newer
+pdf-mcp-tesseract release exists than the pinned one, so a rebuilt binary
+(typically a Tesseract security update) cannot sit published but unpinned,
+and 2 when the check itself cannot run.
 """
 
 from __future__ import annotations
@@ -52,10 +57,34 @@ def build_pins(tag: str, get: Callable[[str], bytes] = _get) -> dict[str, Any]:
     return pins
 
 
+def check_latest(
+    get: Callable[[str], bytes] = _get, pins_path: Path = PINS_PATH
+) -> tuple[int, str]:
+    """(exit code, message): 0 pinned to the latest release, 1 behind,
+    2 the latest release or the pin file could not be read."""
+    try:
+        pinned = json.loads(pins_path.read_text(encoding="utf-8"))["tag"]
+        latest = json.loads(
+            get(f"https://api.github.com/repos/{REPO}/releases/latest")
+        )["tag_name"]
+    except (OSError, ValueError, KeyError) as exc:
+        return 2, f"cannot compare the Tesseract pin: {exc!r}"
+    if latest == pinned:
+        return 0, f"Tesseract pin {pinned} is the latest {REPO} release"
+    return 1, (
+        f"Tesseract pin {pinned} is behind {REPO} release {latest}; "
+        f"run: python scripts/update_tesseract_pins.py {latest}"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args == ["--check"]:
+        code, message = check_latest()
+        print(message)
+        return code
     if len(args) != 1:
-        raise SystemExit("usage: update_tesseract_pins.py <release tag>")
+        raise SystemExit("usage: update_tesseract_pins.py <release tag> | --check")
     pins = build_pins(args[0])
     PINS_PATH.write_text(json.dumps(pins, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {PINS_PATH}")

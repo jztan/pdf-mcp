@@ -1,6 +1,6 @@
 [project]
 name = "pdf-mcp"
-version = "3.8.1"
+version = "3.8.2"
 description = "Agentic RAG over one PDF or a whole folder, with page-level evidence to check every answer: hybrid search, selective page reads, tables, OCR, charts, and CJK layouts."
 readme = "README.md"
 license = { text = "MIT" }
@@ -132,14 +132,20 @@ dev = [
     "pytest-cov>=4.0",
     "mypy>=1.8.0",
     "flake8>=7.0",
-    "black>=26.3.1",
+    # Floor clears GHSA-cg8m-r9f2-5wm2.
+    "black>=26.10.1",
     "pip-audit>=2.7.0",
-    # Pulled in transitively via pip-audit -> pip-api; pin to clear PYSEC-2026-196.
-    "pip>=26.1.2",
+    # Pulled in transitively via pip-audit -> pip-api; floor clears PYSEC-2026-196
+    # and GHSA-qwm4-qh6w-59xr.
+    "pip>=26.2.0",
     # Pulled in transitively via pip-audit -> cachecontrol; floor to clear
-    # GHSA-6v7p-g79w-8964 (dev/build-time only, not shipped at runtime).
-    "msgpack>=1.2.1",
+    # GHSA-6v7p-g79w-8964 and GHSA-j586-36cw-2gc2 (dev/build-time only, not
+    # shipped at runtime).
+    "msgpack>=1.2.3",
     "pre-commit>=3.5",
+    # Pulled in transitively via pre-commit; floor clears the virtualenv
+    # advisories fixed in 21.14.9 (dev-only, not shipped at runtime).
+    "virtualenv>=21.14.9",
     # Parses docker-compose.yml in tests/test_docker_contract.py. Present
     # transitively today via pre-commit; declared so the contract test
     # cannot silently skip when that changes.

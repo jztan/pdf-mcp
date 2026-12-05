@@ -469,3 +469,54 @@ class TestKeywordFirstGuards:
         assert warm_incomplete_error({"warm_complete": False, "unwarmed": 2})
         assert warm_incomplete_error({"unprocessed": []})  # field absent
         assert warm_incomplete_error({"warm_complete": True, "unwarmed": 0}) is None
+
+
+class TestHardwareRunFlags:
+    """Flags the hardware benchmark relies on: a scratch run must not
+    overwrite the recorded results, latency needs a warm-up pass, and the
+    top-k lists must be kept for cross-machine overlap."""
+
+    def test_defaults_keep_the_recorded_behaviour(self):
+        from scripts.benchmark_corpus_modes import build_parser
+
+        args = build_parser().parse_args([])
+        assert args.out_dir is None
+        assert args.warmup_passes == 0
+
+    def test_out_dir_and_warmup_parse(self, tmp_path):
+        from scripts.benchmark_corpus_modes import build_parser
+
+        args = build_parser().parse_args(
+            ["--out-dir", str(tmp_path), "--warmup-passes", "1"]
+        )
+        assert args.out_dir == tmp_path
+        assert args.warmup_passes == 1
+
+
+class TestQueryEmbedTimer:
+    def test_times_encode_query_and_restores_it(self):
+        import time
+        import types
+
+        from scripts.benchmark_corpus_modes import QueryEmbedTimer
+
+        def slow(text, model):
+            time.sleep(0.02)
+            return text
+
+        mod = types.SimpleNamespace(encode_query=slow)
+        with QueryEmbedTimer(mod) as qt:
+            assert mod.encode_query("q", "m") == "q"
+            mod.encode_query("q", "m")
+        assert mod.encode_query is slow
+        took = qt.take()
+        assert 0.04 <= took < 0.5
+        assert qt.take() == 0.0
+
+    def test_corpus_search_looks_encode_query_up_on_the_module(self):
+        """The timer patches the embedder module attribute; that only
+        measures anything if corpus search reads it at call time."""
+        from pathlib import Path
+
+        src = Path("src/pdf_mcp/tools/corpus_tools.py").read_text(encoding="utf-8")
+        assert "_embedder.encode_query(" in src

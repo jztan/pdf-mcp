@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **pdf-mcp now requires filelock 4.3.0 or later** (was 4.2.1). filelock,
+  which the embedding model download uses for its cache locks, published
+  30 security advisories against versions below 4.3.0 (5 moderate, 25
+  low), mostly two processes holding the same lock at once, or a lock
+  wait stalling, when another local user plants or alters lock files.
+  Upgrading pulls in the fixed version; nothing else changes.
+
 ## [3.8.2] - 2026-12-05
 ### Fixed
 

@@ -683,7 +683,12 @@ full match.
 
 > **CJK queries (Japanese/Chinese/Korean):** keyword matching runs on a
 > separate character-level index, so terms embedded in unspaced CJK text are
-> found. See [language support](configuration.md#language-support) for other
+> found. Indic queries (Hindi and other scripts from Devanagari to Sinhala)
+> use the same index at syllable level: a page matches when it contains each
+> query word as written, so `की` does not match `के`. Arabic and Hebrew
+> queries match with or without vowel marks; Arabic letter variants
+> (`أ`/`ا`, `ى`/`ي`) are not folded, and unspaced scripts outside CJK (Thai,
+> Lao, Khmer, Myanmar) are not segmented. See [language support](configuration.md#language-support) for other
 > languages.
 
 > **German queries:** the default keyword index uses an English (porter)

@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Fixed
+
+- **Keyword search on Hindi and other Indic scripts finds the right words.**
+  The keyword index split words at every vowel sign, so a search for `की`
+  also matched pages that only had `के` or `का`, and a word inside text that
+  lost its spaces in the PDF (common with Devanagari) was often missed.
+  Indic text now goes through the same syllable-level index Chinese,
+  Japanese and Korean use: a page matches when it contains the word as
+  written.
+- **Arabic and Hebrew keyword search ignores vowel marks.** A search for
+  `قال` now finds `قَالَ`, and the reverse, and Hebrew with and without
+  points match each other. Excerpts and section titles still show the text
+  exactly as it is in the PDF.
+- Existing caches pick this up on the first start after upgrading: the
+  keyword index is rebuilt from the cached text (about 1.5 s for a cache of
+  1,200 pages), with no re-extraction and no re-embedding.
+
 ## [3.8.3] - 2026-12-05
 ### Security
 

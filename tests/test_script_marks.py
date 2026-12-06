@@ -69,3 +69,24 @@ def test_strip_set_matches_unicode_data():
     arabic = [c for c in STRIP_CHARS if 0x0600 <= ord(c) <= 0x06FF]
     assert len(arabic) == mn_in(0x0600, 0x06FF) + 1  # plus tatweel U+0640
     assert "ـ" in STRIP_CHARS
+
+
+def test_python_search_strips_both_sides():
+    from pdf_mcp.tools._search_common import _python_search
+
+    matches, counts = _python_search({0: "قَالَ القَاضِي"}, "قال", 5, 40)
+    assert counts == {0: 1}
+    assert "قَالَ" in matches[0]["excerpt"]
+
+
+def test_count_query_tokens_ignores_marks():
+    from pdf_mcp.extractor import count_query_tokens
+
+    assert count_query_tokens("قال القاضي", "قَالَ") == 1
+    assert count_query_tokens("قَالَ القَاضِي", "قال") == 1
+
+
+def test_fold_for_match_latin_unchanged():
+    from pdf_mcp.extractor import _fold_for_match
+
+    assert _fold_for_match("Pre-training") == "pretraining"

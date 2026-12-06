@@ -3904,7 +3904,7 @@ class PDFCache:
 
         if _contains_segmented(query):
             escaped = _escape_fts5_query_cjk(query)
-            needle = "".join(query.split())
+            needle = "".join(strip_marks(query).split())
             with self._connect() as conn:
                 try:
                     rows = conn.execute(
@@ -3916,7 +3916,7 @@ class PDFCache:
                     return {}
             counts: dict[int, int] = {}
             for (page_num,) in rows:
-                text = self.get_page_text(path, int(page_num)) or ""
+                text = strip_marks(self.get_page_text(path, int(page_num)) or "")
                 count = text.count(needle)
                 if count > 0:
                     counts[int(page_num)] = count
@@ -3957,7 +3957,9 @@ class PDFCache:
                     de_counts[int(page_num)] = count
             return de_counts
 
-        tokens_lower = [_FTS_TOKEN_STRIP.sub("", tok).lower() for tok in query.split()]
+        tokens_lower = [
+            _FTS_TOKEN_STRIP.sub("", tok).lower() for tok in strip_marks(query).split()
+        ]
         tokens_lower = [t for t in tokens_lower if t]
         if not tokens_lower:
             return {}

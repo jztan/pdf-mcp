@@ -12,6 +12,7 @@ from ..extractor import (
     get_best_paragraph_for_query,
 )
 from .. import _core
+from ..script_marks import has_strippable, strip_marks, strip_with_map
 from ._render import _bbox_to_clip
 
 # ============================================================================
@@ -39,12 +40,18 @@ def _python_search(
     """
     matches: list[dict[str, Any]] = []
     page_counts: dict[int, int] = {}
-    tokens_lower = [t for t in query.lower().split() if t]
+    # Arabic/Hebrew optional marks are ignored on both sides, as in the FTS
+    # paths; the excerpt is still cut from the original text.
+    tokens_lower = [t for t in strip_marks(query).lower().split() if t]
     if not tokens_lower:
         return matches, page_counts
 
     for page_num, text in sorted(page_texts.items()):
-        text_lower = text.lower()
+        if has_strippable(text):
+            stripped, index = strip_with_map(text)
+        else:
+            stripped, index = text, None
+        text_lower = stripped.lower()
         token_counts = [text_lower.count(t) for t in tokens_lower]
         if not all(c > 0 for c in token_counts):
             continue
@@ -55,9 +62,13 @@ def _python_search(
             continue
 
         first_token = tokens_lower[0]
-        pos = text_lower.find(first_token)
+        hit = text_lower.find(first_token)
+        hit_end = hit + len(first_token)
+        if index is not None:
+            hit, hit_end = index[hit], index[hit_end]
+        pos = hit
         ctx_start = max(0, pos - context_chars // 2)
-        ctx_end = min(len(text), pos + len(first_token) + context_chars // 2)
+        ctx_end = min(len(text), hit_end + context_chars // 2)
 
         if ctx_start > 0:
             space_pos = text.rfind(" ", ctx_start - 50, ctx_start)

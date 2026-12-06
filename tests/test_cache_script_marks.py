@@ -237,3 +237,27 @@ def test_temp_fill_with_two_ocr_langs_still_searches(cache, tmp_path):
     cache.save_page_text(p, 0, "قَالَ القَاضِي", source="ocr", ocr_lang="ara")
     cache.save_page_text(p, 0, "قَالَ القَاضِي", source="ocr", ocr_lang="ara+eng")
     assert _pages(cache.search_fts(p, "قال", 10, 100)) == [1]
+
+
+# --- other query-vs-text comparisons ---------------------------------------
+
+
+def test_page_counts_agree_with_match_on_voweled_query(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "a.pdf")
+    cache.save_page_text(p, 0, "قال القاضي")
+    assert _pages(cache.search_fts(p, "قَالَ", 10, 100)) == [1]
+    assert cache.get_fts_page_counts(p, "قَالَ") == {0: 1}
+
+
+def test_page_counts_unvoweled_query_on_voweled_page(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "a.pdf")
+    cache.save_page_text(p, 0, "قَالَ القَاضِي")
+    assert cache.get_fts_page_counts(p, "قال") == {0: 1}
+
+
+def test_segmented_page_counts_ignore_marks(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "m.pdf")
+    # The segmented count joins query words into one needle (existing rule),
+    # so the page holds the run without a space.
+    cache.save_page_text(p, 0, "東京قَالَ")
+    assert cache.get_fts_page_counts(p, "東京قال") == {0: 1}

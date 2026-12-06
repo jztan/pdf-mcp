@@ -20,8 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   points match each other. Excerpts and section titles still show the text
   exactly as it is in the PDF.
 - Existing caches pick this up on the first start after upgrading: the
-  keyword index is rebuilt from the cached text (about 1.5 s for a cache of
-  1,200 pages), with no re-extraction and no re-embedding.
+  keyword index is rebuilt from the cached text (about a third of a second
+  for 5,000 pages), with no re-extraction and no re-embedding. A rebuild cut
+  short resumes on the next start.
 
 ## [3.8.3] - 2026-12-05
 ### Security

@@ -281,28 +281,65 @@ def test_multi_word_indic_page_counts(cache, tmp_path):
     assert cache.get_fts_page_counts(p, "information हिन्दी") == {0: 2}
 
 
-def test_contains_segmented_is_fast_on_latin_pages():
+def _per_char_contains(text):
+    """The pre-fix implementation: a Python loop over every character."""
+    from pdf_mcp.cache import _SEGMENTED_RANGES
+
+    return any(any(lo <= ord(ch) <= hi for lo, hi in _SEGMENTED_RANGES) for ch in text)
+
+
+def _per_char_split(text):
+    """The pre-fix `_segment_split` loop, kept as a timing reference."""
+    import unicodedata
+
+    from pdf_mcp.cache import _INDIC_RANGES, _SEGMENTED_RANGES
+
+    out = []
+    for ch in text:
+        seg = any(lo <= ord(ch) <= hi for lo, hi in _SEGMENTED_RANGES)
+        indic = any(lo <= ord(ch) <= hi for lo, hi in _INDIC_RANGES)
+        if indic and unicodedata.category(ch) in ("Mn", "Mc", "Me"):
+            if out and out[-1] == " ":
+                out.pop()
+            out += [ch, " "]
+        elif seg:
+            out += [" ", ch, " "]
+        else:
+            out.append(ch)
+    return " ".join("".join(out).split())
+
+
+def _best_time(fn, arg, repeat):
     import time
 
+    best = float("inf")
+    for _ in range(3):
+        start = time.perf_counter()
+        for _ in range(repeat):
+            fn(arg)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+# Timing is relative to the pre-fix per-character implementation measured in
+# the same process, so a slow or loaded CI runner cancels out. Locally the
+# regex versions are ~20x and ~7x faster; the bounds leave wide margins.
+def test_contains_segmented_is_fast_on_latin_pages():
     from pdf_mcp.cache import _contains_segmented
 
     page = "The quick brown fox jumps over the lazy dog. " * 100  # ~4.5 KB
-    start = time.perf_counter()
-    for _ in range(500):
-        assert not _contains_segmented(page)
-    assert time.perf_counter() - start < 0.25
+    assert not _contains_segmented(page)
+    new = _best_time(_contains_segmented, page, 50)
+    old = _best_time(_per_char_contains, page, 50)
+    assert new < old / 5, (new, old)
 
 
 def test_segment_split_is_fast_on_indic_pages():
-    import time
-
     page = "यह हिन्दी भाषा का एक लंबा वाक्य है। " * 120  # ~4.5 KB
-    start = time.perf_counter()
-    for _ in range(100):
-        _segment_split(page)
-    # 0.24 s with the per-character loop; a 100-page document re-split per
-    # corpus query made Indic and CJK keyword search ~0.26 s per document.
-    assert time.perf_counter() - start < 0.05
+    assert _segment_split(page) == _per_char_split(page)
+    new = _best_time(_segment_split, page, 20)
+    old = _best_time(_per_char_split, page, 20)
+    assert new < old / 2.5, (new, old)
 
 
 def test_segment_split_mixed_runs():

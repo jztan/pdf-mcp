@@ -115,3 +115,125 @@ def test_segmented_tables_use_probed_tokenizer(cache):
 def test_porter_tokenizer_unchanged(cache):
     assert "tokenize='porter unicode61'" in _schema(cache, "pdf_search_fts")
     assert "categories" not in _schema(cache, "pdf_search_fts")
+
+
+# --- Arabic/Hebrew optional marks ------------------------------------------
+
+
+def _pages(results):
+    return [r["page"] for r in results]
+
+
+def test_unvoweled_query_finds_voweled_page(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "a.pdf")
+    cache.save_page_text(p, 0, "قَالَ القَاضِي إِنَّ الحُكْمَ نِهَائِيٌّ")
+    assert _pages(cache.search_fts(p, "قال", 10, 100)) == [1]
+
+
+def test_voweled_query_finds_unvoweled_page(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "a.pdf")
+    cache.save_page_text(p, 0, "قال القاضي إن الحكم نهائي")
+    assert _pages(cache.search_fts(p, "قَالَ", 10, 100)) == [1]
+
+
+def test_hebrew_points_ignored(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "h.pdf")
+    cache.save_page_text(p, 0, "בְּרֵאשִׁית בָּרָא אֱלֹהִים")
+    assert _pages(cache.search_fts(p, "בראשית", 10, 100)) == [1]
+
+
+def test_excerpt_keeps_original_marks(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "a.pdf")
+    cache.save_page_text(p, 0, "قَالَ القَاضِي إِنَّ الحُكْمَ نِهَائِيٌّ")
+    assert "قَالَ" in cache.search_fts(p, "قال", 10, 100)[0]["excerpt"]
+
+
+def test_corpus_search_excerpt_keeps_marks(cache, tmp_path):
+    p1 = _touch_pdf(tmp_path, "a.pdf")
+    p2 = _touch_pdf(tmp_path, "b.pdf")
+    cache.save_page_text(p1, 0, "قَالَ القَاضِي كلمة")
+    cache.save_page_text(p2, 0, "شيء آخر")
+    result = cache.search_fts_corpus([p1, p2], "القاضي", 10, 100)
+    assert [m["path"] for m in result.matches] == [p1]
+    assert "القَاضِي" in result.matches[0]["excerpt"]
+
+
+def test_section_title_keeps_marks(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "h.pdf")
+    cache.save_page_text(p, 0, "בְּרֵאשִׁית בָּרָא")
+    cache.index_sections(
+        p,
+        [
+            Section(
+                title="בְּרֵאשִׁית",
+                start_page=1,
+                end_page=1,
+                text="בְּרֵאשִׁית בָּרָא",
+            )
+        ],
+    )
+    hits = cache.search_section_fts(p, "בראשית", 5)
+    assert [h["title"] for h in hits] == ["בְּרֵאשִׁית"]
+
+
+def test_cjk_section_title_restore_keeps_marks(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "m.pdf")
+    title = "東京 قَالَ"
+    cache.save_page_text(p, 0, title)
+    cache.index_sections(
+        p, [Section(title=title, start_page=1, end_page=1, text=title)]
+    )
+    hits = cache.search_section_fts(p, "東京", 5)
+    assert [h["title"] for h in hits] == [title]
+
+
+def test_cjk_excerpt_matches_unvoweled_query_on_voweled_page(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "m.pdf")
+    cache.save_page_text(p, 0, "東京 قَالَ القَاضِي")
+    hits = cache.search_fts(p, "東京 قال", 10, 100)
+    assert _pages(hits) == [1]
+    assert "قَالَ" in hits[0]["excerpt"]
+
+
+def test_mixed_script_page_english_excerpt_unchanged(tmp_path):
+    text = "The court ruled on Monday. قَالَ القَاضِي إِنَّ الحُكْمَ نِهَائِيٌّ"
+    latin_only = "The court ruled on Monday."
+    a = PDFCache(cache_dir=tmp_path / "a", ttl_hours=1)
+    b = PDFCache(cache_dir=tmp_path / "b", ttl_hours=1)
+    pa = _touch_pdf(tmp_path, "x.pdf")
+    a.save_page_text(pa, 0, text)
+    b.save_page_text(pa, 0, latin_only)
+    excerpt = a.search_fts(pa, "court", 10, 40)[0]["excerpt"]
+    assert excerpt.startswith(b.search_fts(pa, "court", 10, 40)[0]["excerpt"][:20])
+
+
+def test_marks_only_query_returns_empty(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "a.pdf")
+    cache.save_page_text(p, 0, "قَالَ القَاضِي")
+    assert cache.search_fts(p, "ـَـ", 10, 100) == []
+
+
+def test_snippet_boundary_on_stripped_mark(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "a.pdf")
+    words = ["كَلِمَةٌ"] * 40 + ["القَاضِي"] + ["كَلِمَةٌ"] * 40
+    cache.save_page_text(p, 0, " ".join(words))
+    excerpt = cache.search_fts(p, "القاضي", 10, 60)[0]["excerpt"]
+    body = excerpt.strip(".").strip()
+    assert "القَاضِي" in body
+    for token in body.split():
+        assert token in ("كَلِمَةٌ", "القَاضِي"), token
+
+
+def test_latin_rows_store_null_orig(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "l.pdf")
+    cache.save_page_text(p, 0, "plain latin text")
+    with sqlite3.connect(cache.db_path) as conn:
+        (orig,) = conn.execute("SELECT orig_text FROM pdf_search_fts").fetchone()
+    assert orig is None
+
+
+def test_temp_fill_with_two_ocr_langs_still_searches(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "o.pdf")
+    cache.save_page_text(p, 0, "قَالَ القَاضِي", source="ocr", ocr_lang="ara")
+    cache.save_page_text(p, 0, "قَالَ القَاضِي", source="ocr", ocr_lang="ara+eng")
+    assert _pages(cache.search_fts(p, "قال", 10, 100)) == [1]

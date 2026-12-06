@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from pdf_mcp import content_trust
+from pdf_mcp.script_marks import has_strippable, strip_marks, strip_with_map
 from pdf_mcp.chart_extractor import CHART_EXTRACTION_VERSION
 from pdf_mcp.extractor import (
     EXCERPT_ELLIPSIS,
@@ -55,6 +56,7 @@ _FTS5_TABLE_SCHEMA = (
     "file_path UNINDEXED, "
     "page_num UNINDEXED, "
     "text, "
+    "orig_text UNINDEXED, "
     "tokenize='porter unicode61'"
     ")"
 )
@@ -68,6 +70,8 @@ _FTS5_SECTION_TABLE_SCHEMA = (
     "start_page UNINDEXED, "
     "end_page UNINDEXED, "
     "title_source UNINDEXED, "
+    "orig_title UNINDEXED, "
+    "orig_text UNINDEXED, "
     "tokenize='porter unicode61'"
     ")"
 )
@@ -292,6 +296,54 @@ def _whole_token_snippet(snippet: str, text: str) -> str:
     return widen_to_token_bounds(text, i, i + len(body))
 
 
+def _fts_pair(text: str | None) -> tuple[str | None, str | None]:
+    """(indexed, original) for a porter FTS column.
+
+    The indexed value has Arabic/Hebrew optional marks stripped; the original
+    is kept only when stripping changed something, so Latin rows store NULL.
+    """
+    if text is None:
+        return None, None
+    stripped = strip_marks(text)
+    return stripped, (text if stripped is not text else None)
+
+
+def _locate_original(snippet: str, stored: str, original: str | None) -> str:
+    """Whole-token excerpt in the ORIGINAL text for a porter ``snippet()``.
+
+    ``stored`` is the indexed (mark-stripped) text the snippet was cut from;
+    ``original`` is the row's ``orig_text`` (None when nothing was stripped,
+    in which case this is exactly `_whole_token_snippet`). The snippet is
+    found in ``stored``, its span mapped to ``original`` through
+    `strip_with_map`, and widened there, so the excerpt keeps its marks.
+    Fail-safe: an unlocatable fragment comes back as `_whole_token_snippet`
+    would return it.
+    """
+    if original is None:
+        return _whole_token_snippet(snippet, stored)
+    body = snippet
+    if body.startswith(EXCERPT_ELLIPSIS):
+        body = body[len(EXCERPT_ELLIPSIS) :]
+    if body.endswith(EXCERPT_ELLIPSIS):
+        body = body[: -len(EXCERPT_ELLIPSIS)]
+    stripped, index = strip_with_map(original)
+    i = stripped.find(body) if body.strip() else -1
+    if i < 0:
+        return _whole_token_snippet(snippet, stored)
+    return widen_to_token_bounds(original, index[i], index[i + len(body)])
+
+
+def _strip_for_match(original: str) -> tuple[str, list[int] | None]:
+    """(text to match against, offset map or None) for an excerpt builder.
+
+    Pages without Arabic/Hebrew optional marks come back unchanged with no
+    map, so the common path is untouched.
+    """
+    if not has_strippable(original):
+        return original, None
+    return strip_with_map(original)
+
+
 def _contains_segmented(text: str) -> bool:
     """True if text contains any CJK or Indic character."""
     return any(_is_segmented_char(ch) for ch in text)
@@ -303,10 +355,11 @@ def _segment_split(text: str) -> str:
     An Indic combining mark stays attached to the character before it, so
     "हिन्दी" becomes "हि न् दी". Other runs pass through. Defines the token
     boundary for BOTH the write path and the query escaper, so the two token
-    streams cannot diverge. Idempotent.
+    streams cannot diverge. Idempotent. Arabic/Hebrew optional marks are
+    stripped first (`strip_marks`), as on every keyword path.
     """
     out: list[str] = []
-    for ch in text:
+    for ch in strip_marks(text):
         if _is_indic_mark(ch):
             if out and out[-1] == " ":
                 out.pop()
@@ -335,7 +388,7 @@ def _escape_fts5_query(query: str) -> str:
     extractable tokens (e.g. only punctuation).
     """
     tokens: list[str] = []
-    for raw in query.split():
+    for raw in strip_marks(query).split():
         cleaned = _FTS_TOKEN_STRIP.sub("", raw)
         if cleaned:
             tokens.append(f'"{cleaned}"')
@@ -365,7 +418,7 @@ def _fts5_or_fallback(query: str) -> str | None:
     tissue rather than search terms.
     """
     tokens: list[str] = []
-    for raw in query.split():
+    for raw in strip_marks(query).split():
         cleaned = _FTS_TOKEN_STRIP.sub("", raw)
         if cleaned:
             tokens.append(f'"{cleaned}"')
@@ -397,7 +450,9 @@ def _fts5_corpus_tiers(query: str) -> tuple[str | None, str | None, str | None]:
     query has no usable tokens.
     """
     tokens = [
-        cleaned for raw in query.split() if (cleaned := _FTS_TOKEN_STRIP.sub("", raw))
+        cleaned
+        for raw in strip_marks(query).split()
+        if (cleaned := _FTS_TOKEN_STRIP.sub("", raw))
     ]
     if not tokens:
         return None, None, None
@@ -496,7 +551,7 @@ def _german_normalize(text: str) -> str:
     Snowball stemmer is the identity on digit-only and alphanumeric tokens
     ("626" -> "626", "2023" -> "2023"), so no special-casing is needed here.
     """
-    tokens = _GERMAN_TOKEN_RE.findall(text.lower())
+    tokens = _GERMAN_TOKEN_RE.findall(strip_marks(text).lower())
     if not tokens:
         return ""
     stemmed = _get_german_stemmer().stemWords(tokens)
@@ -602,6 +657,20 @@ _PICK_LATEST = """
         ) AS rn
         FROM page_text
         WHERE file_path = ? AND page_num IN ({placeholders})
+    ) WHERE rn = 1
+"""
+
+
+# Latest page_text row per page for one document (same ordering as
+# _PICK_LATEST), for callers that need every page.
+_LATEST_PAGE_ROWS_FOR_DOC = """
+    SELECT page_num, text FROM (
+        SELECT page_num, text, ROW_NUMBER() OVER (
+            PARTITION BY page_num
+            ORDER BY created_at DESC, rowid DESC
+        ) AS rn
+        FROM page_text
+        WHERE file_path = ?
     ) WHERE rn = 1
 """
 
@@ -1872,9 +1941,9 @@ class PDFCache:
                     (path, page_num),
                 )
                 conn.execute(
-                    "INSERT INTO pdf_search_fts (file_path, page_num, text)"
-                    " VALUES (?, ?, ?)",
-                    (path, page_num, text),
+                    "INSERT INTO pdf_search_fts"
+                    " (file_path, page_num, text, orig_text) VALUES (?, ?, ?, ?)",
+                    (path, page_num, *_fts_pair(text)),
                 )
                 if _contains_segmented(text):
                     conn.execute(
@@ -2064,9 +2133,9 @@ class PDFCache:
                     (path, *page_nums),
                 )
                 conn.executemany(
-                    "INSERT INTO pdf_search_fts (file_path, page_num, text)"
-                    " VALUES (?, ?, ?)",
-                    [(path, pn, txt) for pn, txt in pages.items()],
+                    "INSERT INTO pdf_search_fts"
+                    " (file_path, page_num, text, orig_text) VALUES (?, ?, ?, ?)",
+                    [(path, pn, *_fts_pair(txt)) for pn, txt in pages.items()],
                 )
                 # CJK mirror, exactly as save_page_text maintains it. This
                 # batch path skipped it, and the one-time backfill only runs
@@ -3231,8 +3300,9 @@ class PDFCache:
         substring is absent. Otherwise returns a context window centered on
         the earliest-occurring token (lowest string index) among those found.
         """
-        text = self.get_page_text(path, page_num) or ""
-        tokens = query.split()
+        original = self.get_page_text(path, page_num) or ""
+        text, index = _strip_for_match(original)
+        tokens = strip_marks(query).split()
         if not tokens:
             return None
         best_idx: int | None = None
@@ -3248,6 +3318,8 @@ class PDFCache:
         half = max(0, (context_chars - len(best_needle)) // 2)
         start = max(0, best_idx - half)
         end = min(len(text), best_idx + len(best_needle) + half)
+        if index is not None:
+            return widen_to_token_bounds(original, index[start], index[end])
         return widen_to_token_bounds(text, start, end)
 
     def _german_excerpt(
@@ -3265,7 +3337,8 @@ class PDFCache:
         None if no query stem occurs anywhere on the page (should not happen
         for a page FTS5 already matched; a safety net, not the common path).
         """
-        text = self.get_page_text(path, page_num) or ""
+        original = self.get_page_text(path, page_num) or ""
+        text, index = _strip_for_match(original)
         query_stems = set(_german_normalize(query).split())
         if not query_stems:
             return None
@@ -3275,6 +3348,8 @@ class PDFCache:
                 half = max(0, (context_chars - (m.end() - m.start())) // 2)
                 start = max(0, m.start() - half)
                 end = min(len(text), m.end() + half)
+                if index is not None:
+                    return widen_to_token_bounds(original, index[start], index[end])
                 return widen_to_token_bounds(text, start, end)
         return None
 
@@ -3300,7 +3375,8 @@ class PDFCache:
         conn.execute("DROP TABLE IF EXISTS temp.doc_fts")
         conn.execute(
             "CREATE VIRTUAL TABLE temp.doc_fts USING fts5("
-            f'page_num UNINDEXED, text, tokenize="{tokenizer}")'
+            "page_num UNINDEXED, text, orig_text UNINDEXED,"
+            f' tokenize="{tokenizer}")'
         )
         if de:
             # Copy already-stemmed rows from the shared mirror instead of
@@ -3347,11 +3423,31 @@ class PDFCache:
                 [(pn, _segment_split(txt)) for pn, txt in rows],
             )
         else:
-            conn.execute(
-                "INSERT INTO temp.doc_fts (page_num, text)"
-                " SELECT page_num, text FROM page_text WHERE file_path = ?",
+            # Copy the already-stripped shared rows (pure SQL) when they cover
+            # every cached page; otherwise strip the latest page_text row per
+            # page here. DISTINCT: a page OCR'd in two languages has two
+            # page_text rows but one FTS row.
+            (indexed,) = conn.execute(
+                "SELECT COUNT(*) FROM pdf_search_fts WHERE file_path = ?", (path,)
+            ).fetchone()
+            (cached,) = conn.execute(
+                "SELECT COUNT(DISTINCT page_num) FROM page_text WHERE file_path = ?",
                 (path,),
-            )
+            ).fetchone()
+            if indexed == cached:
+                conn.execute(
+                    "INSERT INTO temp.doc_fts (page_num, text, orig_text)"
+                    " SELECT page_num, text, orig_text FROM pdf_search_fts"
+                    " WHERE file_path = ?",
+                    (path,),
+                )
+            else:
+                rows = conn.execute(_LATEST_PAGE_ROWS_FOR_DOC, (path,)).fetchall()
+                conn.executemany(
+                    "INSERT INTO temp.doc_fts (page_num, text, orig_text)"
+                    " VALUES (?, ?, ?)",
+                    [(pn, *_fts_pair(txt)) for pn, txt in rows],
+                )
 
     def search_fts(
         self,
@@ -3473,7 +3569,7 @@ class PDFCache:
                 sql = (
                     "SELECT page_num,"
                     " snippet(doc_fts, 1, '', '', '...', ?),"
-                    " -bm25(doc_fts), text"
+                    " -bm25(doc_fts), text, orig_text"
                     " FROM doc_fts"
                     " WHERE doc_fts MATCH ?"
                     " ORDER BY bm25(doc_fts)"
@@ -3496,11 +3592,11 @@ class PDFCache:
         return [
             {
                 "page": int(page_num) + 1,
-                "excerpt": _whole_token_snippet(excerpt or "", text or ""),
+                "excerpt": _locate_original(excerpt or "", text or "", orig),
                 "score": float(score),
                 **({"_partial": True} if partial else {}),
             }
-            for page_num, excerpt, score, text in rows
+            for page_num, excerpt, score, text, orig in rows
         ]
 
     def search_fts_corpus(
@@ -3544,7 +3640,7 @@ class PDFCache:
         rank_sql = (
             "SELECT file_path, page_num,"
             " snippet(pdf_search_fts, 2, '', '', '...', ?),"
-            " -bm25(pdf_search_fts), text"
+            " -bm25(pdf_search_fts), text, orig_text"
             " FROM pdf_search_fts"
             f" WHERE pdf_search_fts MATCH ? AND {in_paths}"
             " ORDER BY bm25(pdf_search_fts) LIMIT ?"
@@ -3602,7 +3698,7 @@ class PDFCache:
 
         matches: list[dict[str, Any]] = []
         seen: set[tuple[str, int]] = set()
-        for path, page_num, excerpt, score, text in rows:
+        for path, page_num, excerpt, score, text, orig in rows:
             key = (path, int(page_num))
             if key in seen:
                 continue
@@ -3611,7 +3707,7 @@ class PDFCache:
                 {
                     "path": path,
                     "page": int(page_num) + 1,
-                    "excerpt": _whole_token_snippet(excerpt or "", text or ""),
+                    "excerpt": _locate_original(excerpt or "", text or "", orig),
                     "score": float(score),
                 }
             )
@@ -3770,17 +3866,19 @@ class PDFCache:
                 conn.executemany(
                     "INSERT INTO pdf_section_fts"
                     " (file_path, section_id, title, text,"
-                    " start_page, end_page, title_source)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    " start_page, end_page, title_source, orig_title, orig_text)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     [
                         (
                             path,
                             i,
-                            s.title,
-                            s.text,
+                            _fts_pair(s.title)[0],
+                            _fts_pair(s.text)[0],
                             s.start_page,
                             s.end_page,
                             s.title_source,
+                            _fts_pair(s.title)[1],
+                            _fts_pair(s.text)[1],
                         )
                         for i, s in enumerate(sections)
                     ],
@@ -3860,13 +3958,16 @@ class PDFCache:
             "CREATE VIRTUAL TABLE temp.doc_sec_fts USING fts5("
             "section_id UNINDEXED, title, text,"
             " start_page UNINDEXED, end_page UNINDEXED,"
-            f' title_source UNINDEXED, tokenize="{tokenizer}")'
+            " title_source UNINDEXED, orig_title UNINDEXED,"
+            f' tokenize="{tokenizer}")'
         )
+        orig = "orig_title" if src == "pdf_section_fts" else "NULL"
         conn.execute(
             "INSERT INTO temp.doc_sec_fts"
-            " (section_id, title, text, start_page, end_page, title_source)"
+            " (section_id, title, text, start_page, end_page, title_source,"
+            " orig_title)"
             " SELECT section_id, title, text, start_page, end_page,"
-            f" title_source FROM {src} WHERE file_path = ?",
+            f" title_source, {orig} FROM {src} WHERE file_path = ?",
             (path,),
         )
 
@@ -3911,7 +4012,8 @@ class PDFCache:
                 # Restore original (unsplit) titles from the porter section
                 # table for clean display — unchanged from prior behavior.
                 orig = conn.execute(
-                    "SELECT section_id, title FROM pdf_section_fts"
+                    "SELECT section_id, COALESCE(orig_title, title)"
+                    " FROM pdf_section_fts"
                     " WHERE file_path = ?",
                     (path,),
                 ).fetchall()
@@ -3951,7 +4053,8 @@ class PDFCache:
                 # Restore original (unstemmed) titles from the porter
                 # section table for clean display, same as the CJK path.
                 orig = conn.execute(
-                    "SELECT section_id, title FROM pdf_section_fts"
+                    "SELECT section_id, COALESCE(orig_title, title)"
+                    " FROM pdf_section_fts"
                     " WHERE file_path = ?",
                     (path,),
                 ).fetchall()
@@ -3972,8 +4075,8 @@ class PDFCache:
             try:
                 self._build_temp_section_fts(conn, path, cjk=False)
                 sql = (
-                    "SELECT section_id, title, start_page, end_page,"
-                    " title_source, -bm25(doc_sec_fts)"
+                    "SELECT section_id, COALESCE(orig_title, title),"
+                    " start_page, end_page, title_source, -bm25(doc_sec_fts)"
                     " FROM doc_sec_fts"
                     " WHERE doc_sec_fts MATCH ?"
                     " ORDER BY bm25(doc_sec_fts)"

@@ -47,6 +47,8 @@ from .backend import columns as _columns  # noqa: E402
 
 from .parallel import PageError  # noqa: E402
 
+from .script_marks import strip_marks  # noqa: E402
+
 logger = logging.getLogger(__name__)
 
 # Cached tessdata path — resolved once at first OCR check to avoid repeated
@@ -1296,7 +1298,7 @@ def _fold_for_match(text: str) -> str:
     'Pre-training' (and hyphenated line breaks). Substring matching is
     already fuzzy across word boundaries; folding hyphens keeps the
     same semantics for the one separator PDFs insert inside words."""
-    return text.lower().replace("-", "")
+    return strip_marks(text.lower().replace("-", ""))
 
 
 def count_query_tokens(text: str, query: str) -> int:

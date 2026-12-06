@@ -36,8 +36,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_env import environment, markdown_line  # noqa: E402
 
 from pdf_mcp.cache import (  # noqa: E402
-    _cjk_split,
-    _contains_cjk,
+    _segment_split,
+    _contains_segmented,
     _escape_fts5_query,
     _escape_fts5_query_cjk,
 )
@@ -78,7 +78,7 @@ def build_corpus_index(
         )
         conn.execute(
             "INSERT INTO corpus_fts_cjk (doc, page, text) VALUES (?, ?, ?)",
-            (doc, page, _cjk_split(text)),
+            (doc, page, _segment_split(text)),
         )
 
 
@@ -86,7 +86,7 @@ def search_corpus(
     conn: sqlite3.Connection, query: str, top_k: int
 ) -> list[tuple[str, int]]:
     """Arm A: BM25 over the corpus-wide table (honest global IDF)."""
-    if _contains_cjk(query):
+    if _contains_segmented(query):
         table, fts_query = "corpus_fts_cjk", _escape_fts5_query_cjk(query)
     else:
         table, fts_query = "corpus_fts", _escape_fts5_query(query)
@@ -131,7 +131,7 @@ def build_per_doc_indexes(
             )
             conn.execute(
                 f"INSERT INTO {_doc_table(i, True)} (page, text)" " VALUES (?, ?)",
-                (page, _cjk_split(text)),
+                (page, _segment_split(text)),
             )
     return doc_ids
 
@@ -151,7 +151,7 @@ def search_per_doc_rrf(
     at build time), so a reordered or filtered list will silently query
     the wrong document's table.
     """
-    cjk = _contains_cjk(query)
+    cjk = _contains_segmented(query)
     fts_query = _escape_fts5_query_cjk(query) if cjk else _escape_fts5_query(query)
     # Cheap guard: the per-doc-index table for doc_ids[i] must exist at
     # position i. Catches doc_ids lists longer than the built tables

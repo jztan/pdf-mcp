@@ -139,3 +139,4 @@ benchmark_data/hit_context
 infra/bedrock_kb/cdk.out/
 benchmark_data/.scanned_corpus_cache
 benchmark_data/.scanned_pdfs
+benchmark_data/script_marks

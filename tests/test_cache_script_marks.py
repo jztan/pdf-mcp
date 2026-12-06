@@ -322,8 +322,7 @@ def _best_time(fn, arg, repeat):
 
 
 # Timing is relative to the pre-fix per-character implementation measured in
-# the same process, so a slow or loaded CI runner cancels out. Locally the
-# regex versions are ~20x and ~7x faster; the bounds leave wide margins.
+# the same process, so a slow or loaded CI runner cancels out.
 def test_contains_segmented_is_fast_on_latin_pages():
     from pdf_mcp.cache import _contains_segmented
 
@@ -339,7 +338,9 @@ def test_segment_split_is_fast_on_indic_pages():
     assert _segment_split(page) == _per_char_split(page)
     new = _best_time(_segment_split, page, 20)
     old = _best_time(_per_char_split, page, 20)
-    assert new < old / 2.5, (new, old)
+    # Measured 9.1x locally (macOS, Python 3.13) and 2.0x on the Windows
+    # Python 3.11 CI runner; 1.5x still fails a return to the per-char loop.
+    assert new < old / 1.5, (new, old)
 
 
 def test_segment_split_mixed_runs():

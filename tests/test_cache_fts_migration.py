@@ -259,3 +259,60 @@ def test_rebuild_is_idempotent(tmp_path, swap_twice):
         PDFCache(cache_dir=tmp_path / "c", ttl_hours=None)
     cache = PDFCache(cache_dir=tmp_path / "c", ttl_hours=None)
     assert _count(cache.db_path, "SELECT COUNT(*) FROM pdf_search_fts") == 2
+
+
+# --- final review fixes -----------------------------------------------------
+
+
+def test_interrupted_refill_resumes_on_next_open(tmp_path, monkeypatch):
+    hindi = _touch_pdf(tmp_path, "h.pdf")
+    _make_legacy_cache(tmp_path / "c", {hindi: ["राम के घर", "सीता की बात"]})
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("killed mid refill")
+
+    monkeypatch.setattr(PDFCache, "_refill_mirror_per_doc", boom)
+    with pytest.raises(RuntimeError):
+        PDFCache(cache_dir=tmp_path / "c", ttl_hours=None)
+    monkeypatch.undo()
+
+    cache = PDFCache(cache_dir=tmp_path / "c", ttl_hours=None)
+    assert cache.get_fts_page_counts(hindi, "की") == {1: 1}
+
+
+def test_locked_refill_does_not_abort_startup(tmp_path, monkeypatch):
+    hindi = _touch_pdf(tmp_path, "h.pdf")
+    _make_legacy_cache(tmp_path / "c", {hindi: ["राम के घर", "सीता की बात"]})
+
+    def locked(self, *args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(PDFCache, "_refill_mirror_per_doc", locked)
+    PDFCache(cache_dir=tmp_path / "c", ttl_hours=None)  # must not raise
+    monkeypatch.undo()
+    cache = PDFCache(cache_dir=tmp_path / "c", ttl_hours=None)
+    assert cache.get_fts_page_counts(hindi, "की") == {1: 1}
+
+
+def test_restrip_scans_only_rows_written_since_last_open(tmp_path, monkeypatch):
+    p = _touch_pdf(tmp_path, "a.pdf")
+    cache = PDFCache(cache_dir=tmp_path / "c", ttl_hours=None)
+    for i in range(5):
+        cache.save_page_text(p, i, f"page {i}")
+    PDFCache(cache_dir=tmp_path / "c", ttl_hours=None)
+    assert (
+        _count(cache.db_path, "SELECT value FROM fts_state WHERE key='restrip_rowid'")
+        >= 5
+    )
+    seen = []
+    real_connect = PDFCache._connect
+
+    def traced(self):
+        conn = real_connect(self)
+        conn.set_trace_callback(seen.append)
+        return conn
+
+    monkeypatch.setattr(PDFCache, "_connect", traced)
+    PDFCache(cache_dir=tmp_path / "c", ttl_hours=None)
+    scans = [sql for sql in seen if "orig_text IS NULL" in sql]
+    assert scans and all("rowid >" in sql for sql in scans)

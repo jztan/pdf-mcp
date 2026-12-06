@@ -261,3 +261,57 @@ def test_segmented_page_counts_ignore_marks(cache, tmp_path):
     # so the page holds the run without a space.
     cache.save_page_text(p, 0, "東京قَالَ")
     assert cache.get_fts_page_counts(p, "東京قال") == {0: 1}
+
+
+# --- final review fixes -----------------------------------------------------
+
+
+def test_mixed_query_latin_token_is_case_insensitive(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "h.pdf")
+    cache.save_page_text(p, 0, "COVID-19 Vaccine information. टीके सुरक्षित हैं")
+    for q in ("Vaccine टीके", "vaccine टीके", "VACCINE टीके"):
+        assert _pages(cache.search_fts(p, q, 10, 100)) == [1], q
+
+
+def test_multi_word_indic_page_counts(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "h.pdf")
+    cache.save_page_text(p, 0, "यह हिन्दी भाषा है और information")
+    assert _pages(cache.search_fts(p, "हिन्दी भाषा", 10, 100)) == [1]
+    assert cache.get_fts_page_counts(p, "हिन्दी भाषा") == {0: 2}
+    assert cache.get_fts_page_counts(p, "information हिन्दी") == {0: 2}
+
+
+def test_contains_segmented_is_fast_on_latin_pages():
+    import time
+
+    from pdf_mcp.cache import _contains_segmented
+
+    page = "The quick brown fox jumps over the lazy dog. " * 100  # ~4.5 KB
+    start = time.perf_counter()
+    for _ in range(500):
+        assert not _contains_segmented(page)
+    assert time.perf_counter() - start < 0.25
+
+
+def test_segment_split_is_fast_on_indic_pages():
+    import time
+
+    page = "यह हिन्दी भाषा का एक लंबा वाक्य है। " * 120  # ~4.5 KB
+    start = time.perf_counter()
+    for _ in range(100):
+        _segment_split(page)
+    # 0.24 s with the per-character loop; a 100-page document re-split per
+    # corpus query made Indic and CJK keyword search ~0.26 s per document.
+    assert time.perf_counter() - start < 0.05
+
+
+def test_segment_split_mixed_runs():
+    assert _segment_split("टीकेabc") == "टी के abc"
+    assert _segment_split("abc東京def") == "abc 東 京 def"
+
+
+def test_tied_pages_keep_page_order_when_written_out_of_order(cache, tmp_path):
+    p = _touch_pdf(tmp_path, "t.pdf")
+    for i in (2, 0, 1):
+        cache.save_page_text(p, i, "alpha beta gamma")
+    assert _pages(cache.search_fts(p, "alpha", 10, 100)) == [1, 2, 3]

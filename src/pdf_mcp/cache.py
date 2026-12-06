@@ -675,6 +675,22 @@ _LATEST_PAGE_ROWS_FOR_DOC = """
 """
 
 
+# Same rule across the whole cache, for the keyword-index rebuild.
+_LATEST_PAGE_ROWS_ALL = """
+    SELECT file_path, page_num, text FROM (
+        SELECT file_path, page_num, text, ROW_NUMBER() OVER (
+            PARTITION BY file_path, page_num
+            ORDER BY created_at DESC, rowid DESC
+        ) AS rn
+        FROM page_text
+    ) WHERE rn = 1
+"""
+
+# GLOB pattern matching any character of the Hebrew or Arabic blocks that
+# `script_marks` strips from (a superset filter; Python confirms).
+_STRIP_BLOCK_GLOB = "*[\u0590-\u06ff\u0870-\u08ff]*"
+
+
 def _page_rows_query(columns: str, n_pages: int, by_lang: bool) -> str:
     """Build a one-row-per-page SELECT over page_text."""
     template = _PICK_BY_LANG if by_lang else _PICK_LATEST
@@ -1328,6 +1344,9 @@ class PDFCache:
                         ).fetchone()
                     )
 
+        if self.fts_available:
+            self._migrate_fts_indexes()
+
         # The PK migration's drop-and-rename leaves the freed pages in the
         # file (~50% growth, measured). VACUUM reclaims them and cannot run
         # inside a transaction, so it follows the commit above.
@@ -1357,6 +1376,156 @@ class PDFCache:
             self.clear_expired()
         except Exception:
             logger.warning("startup cache cleanup failed; continuing", exc_info=True)
+
+    # ==================== Keyword index migration ====================
+
+    def _migrate_fts_indexes(self) -> None:
+        """Bring keyword tables written by an older server up to date.
+
+        Runs on every open, after `_init_db`'s connection block has closed so
+        no long transaction holds the write lock. Cheap when nothing is stale
+        (four `sqlite_master` reads and one indexed scan for legacy rows).
+        """
+        start = time.monotonic()
+        swapped = self._swap_fts_schema()
+        if "pdf_search_fts" in swapped or "pdf_search_fts_cjk" in swapped:
+            self._refill_mirror_per_doc("pdf_search_fts_cjk")
+        if "pdf_search_fts" in swapped and self._de_tables_exist:
+            self._refill_mirror_per_doc("pdf_search_fts_de", strippable_only=True)
+        restripped = self._restrip_legacy_rows()
+        if swapped or restripped:
+            logger.info(
+                "rebuilt keyword index tables %s (%d legacy rows re-stripped)"
+                " in %.2f s",
+                sorted(swapped),
+                restripped,
+                time.monotonic() - start,
+            )
+
+    def _stale_fts_tables(self, conn: sqlite3.Connection) -> set[str]:
+        sql = dict(
+            conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN"
+                " ('pdf_search_fts', 'pdf_section_fts',"
+                " 'pdf_search_fts_cjk', 'pdf_section_fts_cjk')"
+            ).fetchall()
+        )
+        want_categories = "categories" in self.fts_tokenizer_segmented
+        stale = set()
+        if "pdf_search_fts" in sql and "orig_text" not in sql["pdf_search_fts"]:
+            stale.add("pdf_search_fts")
+        if "pdf_section_fts" in sql and "orig_title" not in sql["pdf_section_fts"]:
+            stale.add("pdf_section_fts")
+        for name in ("pdf_search_fts_cjk", "pdf_section_fts_cjk"):
+            if name in sql and ("categories" in sql[name]) != want_categories:
+                stale.add(name)
+        return stale
+
+    def _swap_fts_schema(self) -> set[str]:
+        """Recreate stale keyword tables in ONE write transaction.
+
+        `BEGIN IMMEDIATE` takes the write lock before the staleness check is
+        repeated, so a second server opening the same old cache waits, then
+        finds the new schema and does nothing (two unlocked rebuilds would
+        each refill, doubling every row). The porter page table is refilled
+        here from the latest page_text row per page; the segmented and German
+        page mirrors are refilled afterwards, one document per transaction;
+        section tables are left empty and re-derived lazily.
+        """
+        with contextlib.closing(sqlite3.connect(self.db_path)) as conn:
+            if not self._stale_fts_tables(conn):
+                return set()
+            conn.isolation_level = None
+            conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                stale = self._stale_fts_tables(conn)
+                schemas = {
+                    "pdf_search_fts": _FTS5_TABLE_SCHEMA,
+                    "pdf_section_fts": _FTS5_SECTION_TABLE_SCHEMA,
+                    "pdf_search_fts_cjk": _cjk_table_schema(
+                        self.fts_tokenizer_segmented
+                    ),
+                    "pdf_section_fts_cjk": _cjk_section_table_schema(
+                        self.fts_tokenizer_segmented
+                    ),
+                }
+                for name in sorted(stale):
+                    conn.execute(f"DROP TABLE IF EXISTS {name}")
+                    conn.execute(schemas[name])
+                if "pdf_search_fts" in stale:
+                    rows = conn.execute(_LATEST_PAGE_ROWS_ALL).fetchall()
+                    conn.executemany(
+                        "INSERT INTO pdf_search_fts"
+                        " (file_path, page_num, text, orig_text) VALUES (?, ?, ?, ?)",
+                        [(fp, pn, *_fts_pair(txt)) for fp, pn, txt in rows],
+                    )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return stale
+
+    def _refill_mirror_per_doc(self, table: str, strippable_only: bool = False) -> None:
+        """Refill a page mirror from page_text, one transaction per document.
+
+        Each document is `DELETE ... WHERE file_path = ?` then INSERT inside
+        its own transaction, so a concurrent refill by another process ends
+        with exactly one row per page, and no single transaction is long
+        enough to hold the write lock past another process's busy timeout.
+        """
+        with contextlib.closing(self._connect()) as conn:
+            paths = [
+                r[0] for r in conn.execute("SELECT DISTINCT file_path FROM page_text")
+            ]
+        for path in paths:
+            with self._connect() as conn:
+                rows = conn.execute(_LATEST_PAGE_ROWS_FOR_DOC, (path,)).fetchall()
+                if table == "pdf_search_fts_cjk":
+                    inserts = [
+                        (path, pn, _segment_split(txt))
+                        for pn, txt in rows
+                        if txt and _contains_segmented(txt)
+                    ]
+                else:
+                    if strippable_only and not any(
+                        txt and has_strippable(txt) for _, txt in rows
+                    ):
+                        continue
+                    inserts = [(path, pn, _german_normalize(txt)) for pn, txt in rows]
+                conn.execute(f"DELETE FROM {table} WHERE file_path = ?", (path,))
+                if inserts:
+                    conn.executemany(
+                        f"INSERT INTO {table} (file_path, page_num, text)"
+                        " VALUES (?, ?, ?)",
+                        inserts,
+                    )
+
+    def _restrip_legacy_rows(self) -> int:
+        """Strip porter rows an older server wrote into an upgraded cache.
+
+        An old server inserts raw text with ``orig_text`` NULL. GLOB narrows
+        the scan to rows holding an Arabic/Hebrew-block character before
+        Python confirms there is a mark to strip.
+        """
+        with self._connect() as conn:
+            candidates = conn.execute(
+                "SELECT rowid, text FROM pdf_search_fts"
+                " WHERE orig_text IS NULL AND text GLOB ?",
+                (_STRIP_BLOCK_GLOB,),
+            ).fetchall()
+            updates = [
+                (strip_marks(txt), txt, rowid)
+                for rowid, txt in candidates
+                if txt and has_strippable(txt)
+            ]
+            if updates:
+                conn.executemany(
+                    "UPDATE pdf_search_fts SET text = ?, orig_text = ?"
+                    " WHERE rowid = ?",
+                    updates,
+                )
+        return len(updates)
 
     def _backfill_cjk_tables(self, conn: sqlite3.Connection) -> None:
         """One-time rebuild of CJK FTS tables from already-cached text.

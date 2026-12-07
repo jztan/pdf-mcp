@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keyword index is rebuilt from the cached text (about a third of a second
   for 5,000 pages), with no re-extraction and no re-embedding. A rebuild cut
   short resumes on the next start.
+- **Chinese, Japanese, Korean and Indic queries in `pdf_corpus_search` no
+  longer take seconds.** On a 3,000-page English folder, a short Japanese
+  query spent about 3.5 seconds in the keyword step of the default mode and
+  7 seconds in `mode="keyword"`, more than every other query put together.
+  It now takes about a tenth of a second in either mode, with the same
+  results: documents that contain no such text are skipped instead of
+  re-indexed for every query.
 
 ## [3.8.3] - 2026-12-05
 ### Security

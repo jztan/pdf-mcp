@@ -3627,6 +3627,19 @@ class PDFCache:
                 return widen_to_token_bounds(text, start, end)
         return None
 
+    @staticmethod
+    def _doc_has_segmented_text(conn: sqlite3.Connection, path: str) -> bool:
+        """True if any cached page of ``path`` holds a CJK or Indic character.
+
+        Reads ``page_text`` (the rows `_build_temp_page_fts` indexes), not the
+        ``pdf_search_fts_cjk`` mirror, so the answer cannot be wrong for a
+        document whose mirror rows are missing.
+        """
+        rows = conn.execute(
+            "SELECT text FROM page_text WHERE file_path = ?", (path,)
+        ).fetchall()
+        return any(text and _contains_segmented(text) for (text,) in rows)
+
     def _build_temp_page_fts(
         self, conn: sqlite3.Connection, path: str, cjk: bool, de: bool = False
     ) -> None:
@@ -3759,6 +3772,16 @@ class PDFCache:
         if _contains_segmented(query):
             escaped = _escape_fts5_query_cjk(query)
             with self._connect() as conn:
+                # Every phrase is AND-required, so when one holds a segmented
+                # character only a page carrying one can match. A document
+                # with none returns [] here instead of re-segmenting and
+                # indexing every page: that rebuild was the whole multi-second
+                # tail of a CJK query over an English corpus. The skip is per
+                # document, never per page, so doc-local BM25 is unchanged.
+                if _contains_segmented(escaped) and not self._doc_has_segmented_text(
+                    conn, path
+                ):
+                    return []
                 try:
                     self._build_temp_page_fts(conn, path, cjk=True)
                     rows = conn.execute(

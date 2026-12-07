@@ -9,6 +9,7 @@ from ..docopen import open_pdf
 from .. import corpus
 from .. import corpus_ocr
 from .. import _core
+from ..cache import _contains_segmented
 from .._core import (
     _SEMANTIC_CONFIDENCE_THRESHOLD,
     _clamp,
@@ -630,8 +631,13 @@ def _corpus_keyword_rankings(
     # working: measured on both benchmark corpora, hybrid doc-NDCG fell
     # (0.776 -> 0.749 financial, 0.913 -> 0.890 corpus_search) when the
     # fallback fired there, while keyword-only mode improved.
+    #
+    # Only the porter and German FTS paths have a relaxed form. The CJK
+    # branch of `search_fts` and the Python fallback ignore the flag, so a
+    # retry there would repeat the same search over every document.
     rank_lists, doc_match_counts, payload = _collect(allow_or_fallback=False)
-    if not rank_lists and allow_or_fallback:
+    retry_differs = _core.cache.fts_available and not _contains_segmented(query)
+    if not rank_lists and allow_or_fallback and retry_differs:
         rank_lists, doc_match_counts, payload = _collect(allow_or_fallback=True)
     return rank_lists, doc_match_counts, payload
 

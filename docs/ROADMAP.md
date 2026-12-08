@@ -61,7 +61,6 @@ Ordered by leverage ÷ effort. Evidence, prior attempts and gates for each are i
 - [ ] **Raise `CORPUS_MAX_FILES` to 1,000**, once the 900-distractor rung is measured
 - [x] **Faster CJK keyword search across a corpus**: merged ([#110](https://github.com/jztan/pdf-mcp/pull/110)), unreleased; a CJK or Indic query no longer re-indexes documents that cannot match it, about a tenth of a second where it took seconds
 - [ ] **Quote verification**: check a span an agent intends to cite and return its page and box, or say how it differs
-- [ ] **Accept common argument-name guesses** (`file_path` for `path`, `q` for `query`) so a caller that never saw the schema does not fail its first call
 
 ### P3: methodology
 

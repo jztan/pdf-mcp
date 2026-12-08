@@ -59,7 +59,7 @@ Ordered by leverage ÷ effort. Evidence, prior attempts and gates for each are i
 - [ ] **Language on overview cards**, so an agent can query a document in its own language
 - [x] **Document ranking for image-cover PDFs**: shipped in v3.8.1; a document with no text on page 1 now gets a document-level score
 - [ ] **Raise `CORPUS_MAX_FILES` to 1,000**, once the 900-distractor rung is measured
-- [ ] **Faster CJK keyword search across a corpus**: a short Japanese query that matches nothing takes several seconds in hybrid mode, the whole slow tail of corpus search
+- [x] **Faster CJK keyword search across a corpus**: merged ([#110](https://github.com/jztan/pdf-mcp/pull/110)), unreleased; a CJK or Indic query no longer re-indexes documents that cannot match it, about a tenth of a second where it took seconds
 - [ ] **Quote verification**: check a span an agent intends to cite and return its page and box, or say how it differs
 - [ ] **Accept common argument-name guesses** (`file_path` for `path`, `q` for `query`) so a caller that never saw the schema does not fail its first call
 

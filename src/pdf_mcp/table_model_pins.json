@@ -1,0 +1,15 @@
+{
+  "tag": "heron-8f39ad3c-tatr-7587a7ef-onnx1",
+  "assets": {
+    "heron": {
+      "file": "heron.onnx",
+      "size": 171726783,
+      "sha256": "3371891d9f51dc9064edaf5fb1670af43729c01006b7fdff6e0df41e66e40051"
+    },
+    "tatr_structure": {
+      "file": "tatr_structure.onnx",
+      "size": 115802902,
+      "sha256": "eb3f73bcb70e0ea12984ab556be7c1c24a73f7b7e062aca70f25b67bf0031692"
+    }
+  }
+}

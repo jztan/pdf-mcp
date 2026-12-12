@@ -197,6 +197,25 @@ def verified_scans() -> tuple[dict[str, str] | None, str | None]:
     return out, None
 
 
+def ocr_seconds(polls: list[dict[str, Any]]) -> float | None:
+    """Seconds from the first poll that saw OCR work to the first poll that
+    saw none left, or None when no poll saw OCR work."""
+    start = next(
+        (p["t"] for p in polls if p["status"] in ("running", "setting_up")), None
+    )
+    if start is None:
+        return None
+    end = next(
+        (
+            p["t"]
+            for p in polls
+            if p["t"] >= start and p["status"] not in ("running", "setting_up")
+        ),
+        None,
+    )
+    return None if end is None else round(end - start, 1)
+
+
 def warm_until_complete(
     paths: list[str], embeddings: bool, extra: dict[str, Any]
 ) -> dict[str, Any]:
@@ -205,6 +224,10 @@ def warm_until_complete(
     t0 = time.monotonic()
     calls = 0
     last: dict[str, Any] = {}
+    # One row per warm call: OCR runs between calls, so OCR seconds come from
+    # these timestamps (to within one poll), not from the loop total, which
+    # also holds the text pass, any embedding and the poll sleeps.
+    polls: list[dict[str, Any]] = []
     while calls < MAX_WARM_CALLS:
         last = pdf_corpus_warm(
             paths, budget_seconds=WARM_BUDGET, embeddings=embeddings, **extra
@@ -213,6 +236,14 @@ def warm_until_complete(
         if "error" in last:
             raise SystemExit(f"warm error: {last['error']}")
         ocr = last.get("ocr") or {}
+        polls.append(
+            {
+                "t": round(time.monotonic() - t0, 1),
+                "status": ocr.get("status"),
+                "pages_done": ocr.get("pages_done"),
+                "pages_pending": ocr.get("pages_pending"),
+            }
+        )
         if calls == 1 or ocr.get("status") != "running" or calls % 12 == 0:
             print(
                 f"    warm call {calls}: warm_complete={last.get('warm_complete')}"
@@ -233,6 +264,8 @@ def warm_until_complete(
         "seconds": round(time.monotonic() - t0, 1),
         "warm_complete": bool(last.get("warm_complete")),
         "ocr": last.get("ocr"),
+        "ocr_seconds": ocr_seconds(polls),
+        "polls": polls,
         "last_response_keys": sorted(last),
     }
 

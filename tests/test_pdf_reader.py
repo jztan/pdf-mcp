@@ -15,7 +15,7 @@ from pdf_mcp import extractor
 from pdf_mcp.cache import (
     _EXTRACTION_VERSION,
     PDFCache,
-    _contains_cjk,
+    _contains_segmented,
     normalize_ocr_lang,
 )
 from pdf_mcp.config import PDFConfig
@@ -81,34 +81,34 @@ class TestParsePageRange:
 
 class TestContainsCJK:
     def test_kanji_true(self):
-        assert _contains_cjk("厚木基地") is True
+        assert _contains_segmented("厚木基地") is True
 
     def test_hiragana_true(self):
-        assert _contains_cjk("おわり") is True
+        assert _contains_segmented("おわり") is True
 
     def test_katakana_true(self):
-        assert _contains_cjk("カタカナ") is True
+        assert _contains_segmented("カタカナ") is True
 
     def test_pure_kana_heading_true(self):
-        assert _contains_cjk("終活") is True
+        assert _contains_segmented("終活") is True
 
     def test_hangul_true(self):
-        assert _contains_cjk("한국어") is True
+        assert _contains_segmented("한국어") is True
 
     def test_cjk_ext_a_true(self):
-        assert _contains_cjk("㐀") is True  # U+3400
+        assert _contains_segmented("㐀") is True  # U+3400
 
     def test_ascii_false(self):
-        assert _contains_cjk("hello world") is False
+        assert _contains_segmented("hello world") is False
 
     def test_digits_punct_false(self):
-        assert _contains_cjk("123 - 456 (a.b)") is False
+        assert _contains_segmented("123 - 456 (a.b)") is False
 
     def test_mixed_latin_cjk_true(self):
-        assert _contains_cjk("base 基地") is True
+        assert _contains_segmented("base 基地") is True
 
     def test_empty_false(self):
-        assert _contains_cjk("") is False
+        assert _contains_segmented("") is False
 
 
 # ============================================================================
@@ -2823,42 +2823,42 @@ class TestRenderPageAsImage:
 
 class TestCJKHelpers:
     def test_contains_cjk_true_for_kanji_kana_hangul(self):
-        from pdf_mcp.cache import _contains_cjk
+        from pdf_mcp.cache import _contains_segmented
 
-        assert _contains_cjk("厚木基地")
-        assert _contains_cjk("終活")
-        assert _contains_cjk("한국")
-        assert _contains_cjk("カタカナ")
+        assert _contains_segmented("厚木基地")
+        assert _contains_segmented("終活")
+        assert _contains_segmented("한국")
+        assert _contains_segmented("カタカナ")
 
     def test_contains_cjk_true_for_fullwidth_and_compat(self):
-        from pdf_mcp.cache import _contains_cjk
+        from pdf_mcp.cache import _contains_segmented
 
-        assert _contains_cjk("１２３")  # fullwidth digits 0xFF10-19
-        assert _contains_cjk("豈")  # compatibility ideograph
+        assert _contains_segmented("１２３")  # fullwidth digits 0xFF10-19
+        assert _contains_segmented("豈")  # compatibility ideograph
 
     def test_contains_cjk_false_for_latin_and_empty(self):
-        from pdf_mcp.cache import _contains_cjk
+        from pdf_mcp.cache import _contains_segmented
 
-        assert not _contains_cjk("hello world 2024")
-        assert not _contains_cjk("")
+        assert not _contains_segmented("hello world 2024")
+        assert not _contains_segmented("")
 
     def test_cjk_split_spaces_each_cjk_char_keeps_latin_whole(self):
-        from pdf_mcp.cache import _cjk_split
+        from pdf_mcp.cache import _segment_split
 
-        assert _cjk_split("厚木基地をめぐる") == "厚 木 基 地 を め ぐ る"
-        assert _cjk_split("2024年") == "2024 年"
-        assert _cjk_split("PDF形式") == "PDF 形 式"
-        assert _cjk_split("令和6年度") == "令 和 6 年 度"
+        assert _segment_split("厚木基地をめぐる") == "厚 木 基 地 を め ぐ る"
+        assert _segment_split("2024年") == "2024 年"
+        assert _segment_split("PDF形式") == "PDF 形 式"
+        assert _segment_split("令和6年度") == "令 和 6 年 度"
 
     def test_cjk_split_idempotent_on_spaced_input(self):
-        from pdf_mcp.cache import _cjk_split
+        from pdf_mcp.cache import _segment_split
 
-        assert _cjk_split("終 活") == "終 活"
+        assert _segment_split("終 活") == "終 活"
 
     def test_cjk_split_pure_latin_unchanged(self):
-        from pdf_mcp.cache import _cjk_split
+        from pdf_mcp.cache import _segment_split
 
-        assert _cjk_split("machine learning") == "machine learning"
+        assert _segment_split("machine learning") == "machine learning"
 
 
 def test_cjk_fts_tables_created(tmp_path):
@@ -2875,7 +2875,7 @@ def test_cjk_fts_tables_created(tmp_path):
 
 
 def test_save_page_text_populates_cjk_table(tmp_path):
-    from pdf_mcp.cache import PDFCache, _cjk_split
+    from pdf_mcp.cache import PDFCache, _segment_split
 
     cache = PDFCache(cache_dir=tmp_path)
     pdf = tmp_path / "doc.pdf"
@@ -2890,7 +2890,7 @@ def test_save_page_text_populates_cjk_table(tmp_path):
     # CJK page stored split; English page absent from CJK table
     assert len(cjk_rows) == 1
     assert cjk_rows[0][0] == 0
-    assert cjk_rows[0][1] == _cjk_split("厚木基地をめぐる活動")
+    assert cjk_rows[0][1] == _segment_split("厚木基地をめぐる活動")
 
 
 def test_escape_fts5_query_cjk_builds_phrases():
@@ -2968,7 +2968,7 @@ def test_cjk_single_token_search_excerpt_unchanged(tmp_path):
 
 def test_cjk_single_token_cross_separator_false_positive_dropped(tmp_path):
     """A token whose characters are not contiguous in the original page
-    text (only whitespace between them, collapsed away by _cjk_split) is
+    text (only whitespace between them, collapsed away by _segment_split) is
     caught by the per-token contiguity post-filter, even though FTS itself
     marks it as a match. This is the false-positive protection the filter
     exists for."""
@@ -2979,7 +2979,7 @@ def test_cjk_single_token_cross_separator_false_positive_dropped(tmp_path):
     pdf.write_bytes(b"%PDF-1.4 stub")
     # "大" ends one block, "阪" starts an unrelated block; only whitespace
     # separates them in the original text, so FTS (which collapses
-    # whitespace via _cjk_split) treats them as adjacent, but the literal
+    # whitespace via _segment_split) treats them as adjacent, but the literal
     # substring "大阪" never appears in the original page text.
     cache.save_page_text(str(pdf), 0, "大\n\n阪")
     results = cache.search_fts(str(pdf), "大阪", max_results=10, context_chars=80)
@@ -2998,7 +2998,7 @@ def test_cjk_multi_token_missing_token_returns_no_results(tmp_path):
     pdf.write_bytes(b"%PDF-1.4 stub")
     # "大阪" is a real contiguous match; "東" and "京" are only
     # whitespace-separated (no other characters between them), so FTS
-    # (which collapses whitespace via _cjk_split) matches "東京" as a
+    # (which collapses whitespace via _segment_split) matches "東京" as a
     # phrase, but the literal substring "東京" never appears.
     cache.save_page_text(str(pdf), 0, "大阪の話です。東\n\n京の天気も伝えます。")
     results = cache.search_fts(str(pdf), "東京 大阪", max_results=10, context_chars=80)
@@ -3018,7 +3018,7 @@ def test_english_search_unchanged_by_cjk_path(tmp_path):
 
 
 def test_migration_backfills_cjk_from_existing_page_text(tmp_path):
-    from pdf_mcp.cache import PDFCache, _cjk_split
+    from pdf_mcp.cache import PDFCache, _segment_split
 
     cache = PDFCache(cache_dir=tmp_path)
     pdf = tmp_path / "doc.pdf"
@@ -3038,7 +3038,7 @@ def test_migration_backfills_cjk_from_existing_page_text(tmp_path):
             "SELECT text FROM pdf_search_fts_cjk WHERE file_path = ?", (str(pdf),)
         ).fetchall()
         pt_after = conn.execute("SELECT COUNT(*) FROM page_text").fetchone()[0]
-    assert rows == [(_cjk_split("厚木基地の記事"),)]
+    assert rows == [(_segment_split("厚木基地の記事"),)]
     assert pt_after == pt_before  # page_text preserved, no re-extraction
 
 

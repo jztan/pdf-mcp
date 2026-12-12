@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.9.0] - 2026-12-12
+### Fixed
+
+- **Keyword search on Hindi and other Indic scripts finds the right words.**
+  The keyword index split words at every vowel sign, so a search for `की`
+  also matched pages that only had `के` or `का`, and a word inside text that
+  lost its spaces in the PDF (common with Devanagari) was often missed.
+  Indic text now goes through the same syllable-level index Chinese,
+  Japanese and Korean use: a page matches when it contains the word as
+  written.
+- **Arabic and Hebrew keyword search ignores vowel marks.** A search for
+  `قال` now finds `قَالَ`, and the reverse, and Hebrew with and without
+  points match each other. Excerpts and section titles still show the text
+  exactly as it is in the PDF.
+- Existing caches pick this up on the first start after upgrading: the
+  keyword index is rebuilt from the cached text (about a third of a second
+  for 5,000 pages), with no re-extraction and no re-embedding. A rebuild cut
+  short resumes on the next start.
+- **Chinese, Japanese, Korean and Indic queries in `pdf_corpus_search` no
+  longer take seconds.** On a 3,000-page English folder, a short Japanese
+  query spent about 3.5 seconds in the keyword step of the default mode and
+  7 seconds in `mode="keyword"`, more than every other query put together.
+  It now takes about a tenth of a second in either mode, with the same
+  results: documents that contain no such text are skipped instead of
+  re-indexed for every query.
+
 ## [3.8.3] - 2026-12-05
 ### Security
 

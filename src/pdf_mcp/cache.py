@@ -11,11 +11,13 @@ import shutil
 import sqlite3
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
 from pdf_mcp import content_trust
+from pdf_mcp.script_marks import has_strippable, strip_marks, strip_with_map
 from pdf_mcp.chart_extractor import CHART_EXTRACTION_VERSION
 from pdf_mcp.extractor import (
     EXCERPT_ELLIPSIS,
@@ -54,6 +56,7 @@ _FTS5_TABLE_SCHEMA = (
     "file_path UNINDEXED, "
     "page_num UNINDEXED, "
     "text, "
+    "orig_text UNINDEXED, "
     "tokenize='porter unicode61'"
     ")"
 )
@@ -67,31 +70,66 @@ _FTS5_SECTION_TABLE_SCHEMA = (
     "start_page UNINDEXED, "
     "end_page UNINDEXED, "
     "title_source UNINDEXED, "
+    "orig_title UNINDEXED, "
+    "orig_text UNINDEXED, "
     "tokenize='porter unicode61'"
     ")"
 )
 
-_FTS5_CJK_TABLE_SCHEMA = (
-    "CREATE VIRTUAL TABLE IF NOT EXISTS pdf_search_fts_cjk USING fts5("
-    "file_path UNINDEXED, "
-    "page_num UNINDEXED, "
-    "text, "
-    "tokenize='unicode61'"
-    ")"
-)
+# Segmented (CJK + Indic) tables. Their tokenizer keeps combining marks
+# inside a token so an Indic syllable ("की") is one term and never matches a
+# different vowel sign ("के"). Probed once per process (`_probe_segmented_
+# tokenizer`); a SQLite build without the `categories` option gets the legacy
+# string, and the literal-substring post-filter in `_cjk_excerpt` still keeps
+# results exact.
+_TOKENIZER_SEGMENTED = "unicode61 categories 'L* N* Co M*'"
+_TOKENIZER_SEGMENTED_LEGACY = "unicode61"
 
-_FTS5_CJK_SECTION_TABLE_SCHEMA = (
-    "CREATE VIRTUAL TABLE IF NOT EXISTS pdf_section_fts_cjk USING fts5("
-    "file_path UNINDEXED, "
-    "section_id UNINDEXED, "
-    "title, "
-    "text, "
-    "start_page UNINDEXED, "
-    "end_page UNINDEXED, "
-    "title_source UNINDEXED, "
-    "tokenize='unicode61'"
-    ")"
-)
+
+def _cjk_table_schema(tokenizer: str) -> str:
+    return (
+        "CREATE VIRTUAL TABLE IF NOT EXISTS pdf_search_fts_cjk USING fts5("
+        "file_path UNINDEXED, "
+        "page_num UNINDEXED, "
+        "text, "
+        f'tokenize="{tokenizer}"'
+        ")"
+    )
+
+
+def _cjk_section_table_schema(tokenizer: str) -> str:
+    return (
+        "CREATE VIRTUAL TABLE IF NOT EXISTS pdf_section_fts_cjk USING fts5("
+        "file_path UNINDEXED, "
+        "section_id UNINDEXED, "
+        "title, "
+        "text, "
+        "start_page UNINDEXED, "
+        "end_page UNINDEXED, "
+        "title_source UNINDEXED, "
+        f'tokenize="{tokenizer}"'
+        ")"
+    )
+
+
+def _probe_segmented_tokenizer() -> str:
+    """Return the segmented tokenizer string this SQLite build accepts."""
+    try:
+        with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute(
+                "CREATE VIRTUAL TABLE probe USING fts5("
+                f'x, tokenize="{_TOKENIZER_SEGMENTED}")'
+            )
+        return _TOKENIZER_SEGMENTED
+    except sqlite3.OperationalError as exc:
+        logger.warning(
+            "SQLite %s rejected the FTS5 unicode61 'categories' option (%s); "
+            "Indic keyword search falls back to the legacy tokenizer.",
+            sqlite3.sqlite_version,
+            exc,
+        )
+        return _TOKENIZER_SEGMENTED_LEGACY
+
 
 # German mirror tables ([fts] language = "de"). Stemming is done in Python
 # (snowballstemmer) before insert/query, so the tokenizer here only needs
@@ -156,6 +194,58 @@ _CJK_RANGES: tuple[tuple[int, int], ...] = (
     (0xFF00, 0xFFEF),  # Halfwidth/Fullwidth Forms
 )
 
+# Indic blocks share the segmented index with CJK. Their combining marks
+# (vowel signs, virama, nukta) are part of the syllable, so a syllable is one
+# token: a base character plus every mark after it. Whole words would fail
+# on extracted text that lost its inter-word spaces (measured on a CDC Hindi
+# PDF); syllables keep the literal-substring contract of the CJK path.
+_INDIC_RANGES: tuple[tuple[int, int], ...] = (
+    (0x0900, 0x0DFF),  # Devanagari through Sinhala
+    (0xA8E0, 0xA8FF),  # Devanagari Extended
+)
+
+_SEGMENTED_RANGES = _CJK_RANGES + _INDIC_RANGES
+_MARK_CATEGORIES = frozenset({"Mn", "Mc", "Me"})
+
+
+def _char_class(codepoints: list[int]) -> str:
+    """Regex character-class body covering *codepoints*, as compact ranges."""
+    parts: list[str] = []
+    run_start = prev = None
+    for cp in sorted(codepoints) + [-2]:
+        if prev is not None and cp == prev + 1:
+            prev = cp
+            continue
+        if run_start is not None and prev is not None:
+            lo, hi = re.escape(chr(run_start)), re.escape(chr(prev))
+            parts.append(lo if run_start == prev else f"{lo}-{hi}")
+        run_start = prev = cp
+    return "".join(parts)
+
+
+def _indic_codepoints(marks: bool) -> list[int]:
+    return [
+        cp
+        for lo, hi in _INDIC_RANGES
+        for cp in range(lo, hi + 1)
+        if (unicodedata.category(chr(cp)) in _MARK_CATEGORIES) == marks
+    ]
+
+
+_CJK_CLASS = _char_class([cp for lo, hi in _CJK_RANGES for cp in range(lo, hi + 1)])
+_SEGMENTED_RE = re.compile(
+    "["
+    + _char_class([cp for lo, hi in _SEGMENTED_RANGES for cp in range(lo, hi + 1)])
+    + "]"
+)
+# One token per CJK character, one per Indic syllable (a base character and
+# the combining marks after it).
+_SEGMENT_TOKEN_RE = re.compile(
+    f"[{_CJK_CLASS}]"
+    f"|[{_char_class(_indic_codepoints(marks=False))}]"
+    f"[{_char_class(_indic_codepoints(marks=True))}]*"
+)
+
 
 # Every table that holds rows for one document, keyed by file_path. A purge
 # (file changed, file gone, TTL, size cap, invalidation) deletes from all of
@@ -208,11 +298,6 @@ _TOUCH_INTERVAL_S = 3600.0
 _PURGE_CHUNK = 500
 
 
-def _is_cjk_char(ch: str) -> bool:
-    o = ord(ch)
-    return any(lo <= o <= hi for lo, hi in _CJK_RANGES)
-
-
 def _whole_token_snippet(snippet: str, text: str) -> str:
     """Re-cut an FTS5 ``snippet()`` fragment on whole-token boundaries.
 
@@ -238,26 +323,90 @@ def _whole_token_snippet(snippet: str, text: str) -> str:
     return widen_to_token_bounds(text, i, i + len(body))
 
 
-def _contains_cjk(text: str) -> bool:
-    """True if text contains any character in _CJK_RANGES."""
-    return any(_is_cjk_char(ch) for ch in text)
+def _fts_pair(text: str | None) -> tuple[str | None, str | None]:
+    """(indexed, original) for a porter FTS column.
 
-
-def _cjk_split(text: str) -> str:
-    """Insert a space around every CJK codepoint; other runs pass through.
-
-    Defines the CJK/Latin token boundary for BOTH the write path and the
-    query escaper, so the two token streams cannot diverge. Idempotent.
+    The indexed value has Arabic/Hebrew optional marks stripped; the original
+    is kept only when stripping changed something, so Latin rows store NULL.
     """
-    out: list[str] = []
-    for ch in text:
-        if _is_cjk_char(ch):
-            out.append(" ")
-            out.append(ch)
-            out.append(" ")
-        else:
-            out.append(ch)
-    return " ".join("".join(out).split())
+    if text is None:
+        return None, None
+    stripped = strip_marks(text)
+    return stripped, (text if stripped is not text else None)
+
+
+def _locate_original(snippet: str, stored: str, original: str | None) -> str:
+    """Whole-token excerpt in the ORIGINAL text for a porter ``snippet()``.
+
+    ``stored`` is the indexed (mark-stripped) text the snippet was cut from;
+    ``original`` is the row's ``orig_text`` (None when nothing was stripped,
+    in which case this is exactly `_whole_token_snippet`). The snippet is
+    found in ``stored``, its span mapped to ``original`` through
+    `strip_with_map`, and widened there, so the excerpt keeps its marks.
+    Fail-safe: an unlocatable fragment comes back as `_whole_token_snippet`
+    would return it.
+    """
+    if original is None:
+        return _whole_token_snippet(snippet, stored)
+    body = snippet
+    if body.startswith(EXCERPT_ELLIPSIS):
+        body = body[len(EXCERPT_ELLIPSIS) :]
+    if body.endswith(EXCERPT_ELLIPSIS):
+        body = body[: -len(EXCERPT_ELLIPSIS)]
+    stripped, index = strip_with_map(original)
+    i = stripped.find(body) if body.strip() else -1
+    if i < 0:
+        return _whole_token_snippet(snippet, stored)
+    return widen_to_token_bounds(original, index[i], index[i + len(body)])
+
+
+def _strip_for_match(original: str) -> tuple[str, list[int] | None]:
+    """(text to match against, offset map or None) for an excerpt builder.
+
+    Pages without Arabic/Hebrew optional marks come back unchanged with no
+    map, so the common path is untouched.
+    """
+    if not has_strippable(original):
+        return original, None
+    return strip_with_map(original)
+
+
+def _find_token(text: str, token: str) -> tuple[int, int] | None:
+    """Span of the first literal occurrence of a query token in *text*.
+
+    A token with CJK or Indic characters must match exactly; a Latin token
+    matches case-insensitively, as the FTS5 tokenizer already did.
+    """
+    if _contains_segmented(token):
+        i = text.find(token)
+        return None if i < 0 else (i, i + len(token))
+    m = re.search(re.escape(token), text, re.IGNORECASE)
+    return None if m is None else (m.start(), m.end())
+
+
+def _count_token(text: str, token: str) -> int:
+    """Occurrences of a query token in *text*, with `_find_token`'s rule."""
+    if _contains_segmented(token):
+        return text.count(token)
+    return len(re.findall(re.escape(token), text, re.IGNORECASE))
+
+
+def _contains_segmented(text: str) -> bool:
+    """True if text contains any CJK or Indic character."""
+    return _SEGMENTED_RE.search(text) is not None
+
+
+def _segment_split(text: str) -> str:
+    """Space out every CJK character and every Indic syllable.
+
+    An Indic combining mark stays attached to the character before it, so
+    "हिन्दी" becomes "हि न् दी". Other runs pass through. Defines the token
+    boundary for BOTH the write path and the query escaper, so the two token
+    streams cannot diverge. Idempotent. Arabic/Hebrew optional marks are
+    stripped first (`strip_marks`), as on every keyword path.
+    """
+    spaced = _SEGMENT_TOKEN_RE.sub(r" \g<0> ", strip_marks(text))
+    return " ".join(spaced.split())
 
 
 def _escape_fts5_query(query: str) -> str:
@@ -274,7 +423,7 @@ def _escape_fts5_query(query: str) -> str:
     extractable tokens (e.g. only punctuation).
     """
     tokens: list[str] = []
-    for raw in query.split():
+    for raw in strip_marks(query).split():
         cleaned = _FTS_TOKEN_STRIP.sub("", raw)
         if cleaned:
             tokens.append(f'"{cleaned}"')
@@ -304,7 +453,7 @@ def _fts5_or_fallback(query: str) -> str | None:
     tissue rather than search terms.
     """
     tokens: list[str] = []
-    for raw in query.split():
+    for raw in strip_marks(query).split():
         cleaned = _FTS_TOKEN_STRIP.sub("", raw)
         if cleaned:
             tokens.append(f'"{cleaned}"')
@@ -336,7 +485,9 @@ def _fts5_corpus_tiers(query: str) -> tuple[str | None, str | None, str | None]:
     query has no usable tokens.
     """
     tokens = [
-        cleaned for raw in query.split() if (cleaned := _FTS_TOKEN_STRIP.sub("", raw))
+        cleaned
+        for raw in strip_marks(query).split()
+        if (cleaned := _FTS_TOKEN_STRIP.sub("", raw))
     ]
     if not tokens:
         return None, None, None
@@ -378,14 +529,14 @@ class CorpusKeywordResult:
 def _escape_fts5_query_cjk(query: str) -> str:
     """Escape a query for the char-split CJK FTS index.
 
-    Delegates each whitespace token to _cjk_split (the same function the write
+    Delegates each whitespace token to _segment_split (the same function the write
     path uses, guaranteeing identical tokenization), strips FTS5 reserved
     characters, and wraps the split token in one double-quoted phrase so the
     chars must be positionally adjacent. Tokens are AND-joined.
     """
     phrases: list[str] = []
     for raw in query.split():
-        split = _cjk_split(raw)
+        split = _segment_split(raw)
         cleaned = _FTS_TOKEN_STRIP.sub("", split).strip()
         if cleaned:
             phrases.append(f'"{cleaned}"')
@@ -419,7 +570,7 @@ def _german_normalize(text: str) -> str:
     """Lowercase, tokenize, and Snowball-stem every word.
 
     Defines the German token stream for BOTH the write path and the query
-    escaper (`_escape_fts5_query_de`), the same contract `_cjk_split` holds
+    escaper (`_escape_fts5_query_de`), the same contract `_segment_split` holds
     for CJK: whatever transform runs at index time must run identically at
     query time, or the two token streams diverge and nothing matches.
 
@@ -435,7 +586,7 @@ def _german_normalize(text: str) -> str:
     Snowball stemmer is the identity on digit-only and alphanumeric tokens
     ("626" -> "626", "2023" -> "2023"), so no special-casing is needed here.
     """
-    tokens = _GERMAN_TOKEN_RE.findall(text.lower())
+    tokens = _GERMAN_TOKEN_RE.findall(strip_marks(text).lower())
     if not tokens:
         return ""
     stemmed = _get_german_stemmer().stemWords(tokens)
@@ -543,6 +694,43 @@ _PICK_LATEST = """
         WHERE file_path = ? AND page_num IN ({placeholders})
     ) WHERE rn = 1
 """
+
+
+# Latest page_text row per page for one document (same ordering as
+# _PICK_LATEST), for callers that need every page.
+_LATEST_PAGE_ROWS_FOR_DOC = """
+    SELECT page_num, text FROM (
+        SELECT page_num, text, ROW_NUMBER() OVER (
+            PARTITION BY page_num
+            ORDER BY created_at DESC, rowid DESC
+        ) AS rn
+        FROM page_text
+        WHERE file_path = ?
+    ) WHERE rn = 1 ORDER BY page_num
+"""
+
+
+# Same rule across the whole cache, for the keyword-index rebuild.
+_LATEST_PAGE_ROWS_ALL = """
+    SELECT file_path, page_num, text FROM (
+        SELECT file_path, page_num, text, ROW_NUMBER() OVER (
+            PARTITION BY file_path, page_num
+            ORDER BY created_at DESC, rowid DESC
+        ) AS rn
+        FROM page_text
+    ) WHERE rn = 1
+"""
+
+# Small key/value table for the keyword-index migration: pending mirror
+# refills ("refill:<table>") and the porter rowid already checked for
+# unstripped legacy rows ("restrip_rowid").
+_FTS_STATE_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS fts_state (key TEXT PRIMARY KEY, value INTEGER)"
+)
+
+# GLOB pattern matching any character of the Hebrew or Arabic blocks that
+# `script_marks` strips from (a superset filter; Python confirms).
+_STRIP_BLOCK_GLOB = "*[\u0590-\u06ff\u0870-\u08ff]*"
 
 
 def _page_rows_query(columns: str, n_pages: int, by_lang: bool) -> str:
@@ -701,6 +889,7 @@ class PDFCache:
         self.renders_dir = self.cache_dir / "renders"
         self.renders_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(str(self.renders_dir), 0o700)
+        self.fts_tokenizer_segmented = _probe_segmented_tokenizer()
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -1157,8 +1346,10 @@ class PDFCache:
                     ).fetchone()
                 )
                 try:
-                    conn.execute(_FTS5_CJK_TABLE_SCHEMA)
-                    conn.execute(_FTS5_CJK_SECTION_TABLE_SCHEMA)
+                    conn.execute(_cjk_table_schema(self.fts_tokenizer_segmented))
+                    conn.execute(
+                        _cjk_section_table_schema(self.fts_tokenizer_segmented)
+                    )
                 except sqlite3.OperationalError:
                     # CJK tables failed but porter tables succeeded — leave
                     # fts_available=True; CJK queries degrade to no-match.
@@ -1195,6 +1386,9 @@ class PDFCache:
                         ).fetchone()
                     )
 
+        if self.fts_available:
+            self._migrate_fts_indexes()
+
         # The PK migration's drop-and-rename leaves the freed pages in the
         # file (~50% growth, measured). VACUUM reclaims them and cannot run
         # inside a transaction, so it follows the commit above.
@@ -1225,6 +1419,220 @@ class PDFCache:
         except Exception:
             logger.warning("startup cache cleanup failed; continuing", exc_info=True)
 
+    # ==================== Keyword index migration ====================
+
+    def _migrate_fts_indexes(self) -> None:
+        """Bring keyword tables written by an older server up to date.
+
+        Runs on every open, after `_init_db`'s connection block has closed so
+        no long transaction holds the write lock. Cheap when nothing is stale:
+        four `sqlite_master` reads, one `fts_state` read, and a scan of only
+        the porter rows written since the last open.
+
+        Mirror refills are recorded as pending in `fts_state` by the same
+        transaction that recreates the tables, and cleared only once done, so
+        a refill cut short (process killed, database locked) resumes on the
+        next open instead of leaving a mirror empty for good.
+        """
+        start = time.monotonic()
+        swapped = self._swap_fts_schema()
+        for table in self._pending_refills():
+            try:
+                self._refill_mirror_per_doc(
+                    table, strippable_only=(table == "pdf_search_fts_de")
+                )
+            except sqlite3.OperationalError as exc:
+                logger.warning(
+                    "keyword index refill of %s deferred to the next start: %s",
+                    table,
+                    exc,
+                )
+                continue
+            with self._connect() as conn:
+                conn.execute(
+                    "DELETE FROM fts_state WHERE key = ?", (f"refill:{table}",)
+                )
+        restripped = self._restrip_legacy_rows()
+        if swapped or restripped:
+            logger.info(
+                "rebuilt keyword index tables %s (%d legacy rows re-stripped)"
+                " in %.2f s",
+                sorted(swapped),
+                restripped,
+                time.monotonic() - start,
+            )
+
+    def _stale_fts_tables(self, conn: sqlite3.Connection) -> set[str]:
+        sql = dict(
+            conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN"
+                " ('pdf_search_fts', 'pdf_section_fts',"
+                " 'pdf_search_fts_cjk', 'pdf_section_fts_cjk')"
+            ).fetchall()
+        )
+        want_categories = "categories" in self.fts_tokenizer_segmented
+        stale = set()
+        if "pdf_search_fts" in sql and "orig_text" not in sql["pdf_search_fts"]:
+            stale.add("pdf_search_fts")
+        if "pdf_section_fts" in sql and "orig_title" not in sql["pdf_section_fts"]:
+            stale.add("pdf_section_fts")
+        for name in ("pdf_search_fts_cjk", "pdf_section_fts_cjk"):
+            if name in sql and ("categories" in sql[name]) != want_categories:
+                stale.add(name)
+        return stale
+
+    def _swap_fts_schema(self) -> set[str]:
+        """Recreate stale keyword tables in ONE write transaction.
+
+        `BEGIN IMMEDIATE` takes the write lock before the staleness check is
+        repeated, so a second server opening the same old cache waits, then
+        finds the new schema and does nothing (two unlocked rebuilds would
+        each refill, doubling every row). The porter page table is refilled
+        here from the latest page_text row per page; the segmented and German
+        page mirrors are refilled afterwards, one document per transaction;
+        section tables are left empty and re-derived lazily.
+        """
+        with contextlib.closing(sqlite3.connect(self.db_path)) as conn:
+            conn.execute(_FTS_STATE_SCHEMA)
+            conn.commit()
+            if not self._stale_fts_tables(conn):
+                return set()
+            conn.isolation_level = None
+            conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                stale = self._stale_fts_tables(conn)
+                schemas = {
+                    "pdf_search_fts": _FTS5_TABLE_SCHEMA,
+                    "pdf_section_fts": _FTS5_SECTION_TABLE_SCHEMA,
+                    "pdf_search_fts_cjk": _cjk_table_schema(
+                        self.fts_tokenizer_segmented
+                    ),
+                    "pdf_section_fts_cjk": _cjk_section_table_schema(
+                        self.fts_tokenizer_segmented
+                    ),
+                }
+                for name in sorted(stale):
+                    conn.execute(f"DROP TABLE IF EXISTS {name}")
+                    conn.execute(schemas[name])
+                if "pdf_search_fts" in stale:
+                    rows = conn.execute(_LATEST_PAGE_ROWS_ALL).fetchall()
+                    conn.executemany(
+                        "INSERT INTO pdf_search_fts"
+                        " (file_path, page_num, text, orig_text) VALUES (?, ?, ?, ?)",
+                        [(fp, pn, *_fts_pair(txt)) for fp, pn, txt in rows],
+                    )
+                    # Every row now is stripped: legacy scans start after them.
+                    (top,) = conn.execute(
+                        "SELECT COALESCE(MAX(rowid), 0) FROM pdf_search_fts"
+                    ).fetchone()
+                    conn.execute(
+                        "INSERT OR REPLACE INTO fts_state VALUES ('restrip_rowid', ?)",
+                        (int(top),),
+                    )
+                pending = []
+                if stale & {"pdf_search_fts", "pdf_search_fts_cjk"}:
+                    pending.append("pdf_search_fts_cjk")
+                if "pdf_search_fts" in stale and self._de_tables_exist:
+                    pending.append("pdf_search_fts_de")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO fts_state VALUES (?, 1)",
+                    [(f"refill:{t}",) for t in pending],
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return stale
+
+    def _pending_refills(self) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT key FROM fts_state WHERE key LIKE 'refill:%' ORDER BY key"
+            ).fetchall()
+        tables = [key.split(":", 1)[1] for (key,) in rows]
+        if "pdf_search_fts_de" in tables and not self._de_tables_exist:
+            tables.remove("pdf_search_fts_de")
+        return tables
+
+    def _refill_mirror_per_doc(self, table: str, strippable_only: bool = False) -> None:
+        """Refill a page mirror from page_text, one transaction per document.
+
+        Each document is `DELETE ... WHERE file_path = ?` then INSERT inside
+        its own transaction, so a concurrent refill by another process ends
+        with exactly one row per page, and no single transaction is long
+        enough to hold the write lock past another process's busy timeout.
+        """
+        with contextlib.closing(self._connect()) as conn:
+            paths = [
+                r[0] for r in conn.execute("SELECT DISTINCT file_path FROM page_text")
+            ]
+        for path in paths:
+            with self._connect() as conn:
+                rows = conn.execute(_LATEST_PAGE_ROWS_FOR_DOC, (path,)).fetchall()
+                if table == "pdf_search_fts_cjk":
+                    inserts = [
+                        (path, pn, _segment_split(txt))
+                        for pn, txt in rows
+                        if txt and _contains_segmented(txt)
+                    ]
+                else:
+                    if strippable_only and not any(
+                        txt and has_strippable(txt) for _, txt in rows
+                    ):
+                        continue
+                    inserts = [(path, pn, _german_normalize(txt)) for pn, txt in rows]
+                conn.execute(f"DELETE FROM {table} WHERE file_path = ?", (path,))
+                if inserts:
+                    conn.executemany(
+                        f"INSERT INTO {table} (file_path, page_num, text)"
+                        " VALUES (?, ?, ?)",
+                        inserts,
+                    )
+
+    def _restrip_legacy_rows(self) -> int:
+        """Strip porter rows an older server wrote into an upgraded cache.
+
+        An old server inserts raw text with ``orig_text`` NULL. Only rows
+        written since the last open are read (FTS5 gives each new row a rowid
+        above every existing one); a table whose highest rowid fell below the
+        stored mark (rows deleted, then rowids reused) is scanned in full.
+        GLOB narrows the scan to rows holding an Arabic/Hebrew-block character
+        before Python confirms there is a mark to strip.
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM fts_state WHERE key = 'restrip_rowid'"
+            ).fetchone()
+            (top,) = conn.execute(
+                "SELECT COALESCE(MAX(rowid), 0) FROM pdf_search_fts"
+            ).fetchone()
+            mark = int(row[0]) if row else 0
+            if mark > top:
+                mark = 0
+            candidates = conn.execute(
+                "SELECT rowid, text FROM pdf_search_fts"
+                " WHERE rowid > ? AND orig_text IS NULL AND text GLOB ?",
+                (mark, _STRIP_BLOCK_GLOB),
+            ).fetchall()
+            updates = [
+                (strip_marks(txt), txt, rowid)
+                for rowid, txt in candidates
+                if txt and has_strippable(txt)
+            ]
+            if updates:
+                conn.executemany(
+                    "UPDATE pdf_search_fts SET text = ?, orig_text = ?"
+                    " WHERE rowid = ?",
+                    updates,
+                )
+            if top != mark or row is None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO fts_state VALUES ('restrip_rowid', ?)",
+                    (int(top),),
+                )
+        return len(updates)
+
     def _backfill_cjk_tables(self, conn: sqlite3.Connection) -> None:
         """One-time rebuild of CJK FTS tables from already-cached text.
 
@@ -1235,9 +1643,9 @@ class PDFCache:
             "SELECT file_path, page_num, text FROM page_text"
         ).fetchall()
         page_inserts = [
-            (fp, pn, _cjk_split(txt))
+            (fp, pn, _segment_split(txt))
             for fp, pn, txt in page_rows
-            if txt and _contains_cjk(txt)
+            if txt and _contains_segmented(txt)
         ]
         if page_inserts:
             conn.executemany(
@@ -1251,9 +1659,17 @@ class PDFCache:
                 " end_page, title_source FROM pdf_section_fts"
             ).fetchall()
             sec_inserts = [
-                (fp, sid, _cjk_split(title or ""), _cjk_split(text or ""), sp, ep, ts)
+                (
+                    fp,
+                    sid,
+                    _segment_split(title or ""),
+                    _segment_split(text or ""),
+                    sp,
+                    ep,
+                    ts,
+                )
                 for fp, sid, title, text, sp, ep, ts in sec_rows
-                if _contains_cjk(title or "") or _contains_cjk(text or "")
+                if _contains_segmented(title or "") or _contains_segmented(text or "")
             ]
             if sec_inserts:
                 conn.executemany(
@@ -1800,11 +2216,11 @@ class PDFCache:
                     (path, page_num),
                 )
                 conn.execute(
-                    "INSERT INTO pdf_search_fts (file_path, page_num, text)"
-                    " VALUES (?, ?, ?)",
-                    (path, page_num, text),
+                    "INSERT INTO pdf_search_fts"
+                    " (file_path, page_num, text, orig_text) VALUES (?, ?, ?, ?)",
+                    (path, page_num, *_fts_pair(text)),
                 )
-                if _contains_cjk(text):
+                if _contains_segmented(text):
                     conn.execute(
                         "DELETE FROM pdf_search_fts_cjk"
                         " WHERE file_path = ? AND page_num = ?",
@@ -1813,7 +2229,7 @@ class PDFCache:
                     conn.execute(
                         "INSERT INTO pdf_search_fts_cjk"
                         " (file_path, page_num, text) VALUES (?, ?, ?)",
-                        (path, page_num, _cjk_split(text)),
+                        (path, page_num, _segment_split(text)),
                     )
                 if self._de_tables_exist:
                     conn.execute(
@@ -1992,9 +2408,9 @@ class PDFCache:
                     (path, *page_nums),
                 )
                 conn.executemany(
-                    "INSERT INTO pdf_search_fts (file_path, page_num, text)"
-                    " VALUES (?, ?, ?)",
-                    [(path, pn, txt) for pn, txt in pages.items()],
+                    "INSERT INTO pdf_search_fts"
+                    " (file_path, page_num, text, orig_text) VALUES (?, ?, ?, ?)",
+                    [(path, pn, *_fts_pair(txt)) for pn, txt in pages.items()],
                 )
                 # CJK mirror, exactly as save_page_text maintains it. This
                 # batch path skipped it, and the one-time backfill only runs
@@ -2002,7 +2418,7 @@ class PDFCache:
                 # warmed via pdf_corpus_warm had no rows in
                 # pdf_search_fts_cjk and CJK keyword search found nothing in
                 # it despite the text being cached.
-                cjk = {pn: txt for pn, txt in pages.items() if _contains_cjk(txt)}
+                cjk = {pn: txt for pn, txt in pages.items() if _contains_segmented(txt)}
                 if cjk:
                     cjk_nums = list(cjk.keys())
                     cjk_ph = ",".join("?" * len(cjk_nums))
@@ -2014,7 +2430,7 @@ class PDFCache:
                     conn.executemany(
                         "INSERT INTO pdf_search_fts_cjk"
                         " (file_path, page_num, text) VALUES (?, ?, ?)",
-                        [(path, pn, _cjk_split(txt)) for pn, txt in cjk.items()],
+                        [(path, pn, _segment_split(txt)) for pn, txt in cjk.items()],
                     )
                 # German mirror, whole-cache setting (not per-row content
                 # detection like CJK above) -- see fts_language in __init__.
@@ -3159,23 +3575,25 @@ class PDFCache:
         substring is absent. Otherwise returns a context window centered on
         the earliest-occurring token (lowest string index) among those found.
         """
-        text = self.get_page_text(path, page_num) or ""
-        tokens = query.split()
+        original = self.get_page_text(path, page_num) or ""
+        text, index = _strip_for_match(original)
+        tokens = strip_marks(query).split()
         if not tokens:
             return None
         best_idx: int | None = None
-        best_needle = ""
+        best_len = 0
         for token in tokens:
-            idx = text.find(token)
-            if idx < 0:
+            span = _find_token(text, token)
+            if span is None:
                 return None
-            if best_idx is None or idx < best_idx:
-                best_idx = idx
-                best_needle = token
+            if best_idx is None or span[0] < best_idx:
+                best_idx, best_len = span[0], span[1] - span[0]
         assert best_idx is not None
-        half = max(0, (context_chars - len(best_needle)) // 2)
+        half = max(0, (context_chars - best_len) // 2)
         start = max(0, best_idx - half)
-        end = min(len(text), best_idx + len(best_needle) + half)
+        end = min(len(text), best_idx + best_len + half)
+        if index is not None:
+            return widen_to_token_bounds(original, index[start], index[end])
         return widen_to_token_bounds(text, start, end)
 
     def _german_excerpt(
@@ -3193,7 +3611,8 @@ class PDFCache:
         None if no query stem occurs anywhere on the page (should not happen
         for a page FTS5 already matched; a safety net, not the common path).
         """
-        text = self.get_page_text(path, page_num) or ""
+        original = self.get_page_text(path, page_num) or ""
+        text, index = _strip_for_match(original)
         query_stems = set(_german_normalize(query).split())
         if not query_stems:
             return None
@@ -3203,8 +3622,23 @@ class PDFCache:
                 half = max(0, (context_chars - (m.end() - m.start())) // 2)
                 start = max(0, m.start() - half)
                 end = min(len(text), m.end() + half)
+                if index is not None:
+                    return widen_to_token_bounds(original, index[start], index[end])
                 return widen_to_token_bounds(text, start, end)
         return None
+
+    @staticmethod
+    def _doc_has_segmented_text(conn: sqlite3.Connection, path: str) -> bool:
+        """True if any cached page of ``path`` holds a CJK or Indic character.
+
+        Reads ``page_text`` (the rows `_build_temp_page_fts` indexes), not the
+        ``pdf_search_fts_cjk`` mirror, so the answer cannot be wrong for a
+        document whose mirror rows are missing.
+        """
+        rows = conn.execute(
+            "SELECT text FROM page_text WHERE file_path = ?", (path,)
+        ).fetchall()
+        return any(text and _contains_segmented(text) for (text,) in rows)
 
     def _build_temp_page_fts(
         self, conn: sqlite3.Connection, path: str, cjk: bool, de: bool = False
@@ -3220,11 +3654,16 @@ class PDFCache:
 
         ``cjk`` and ``de`` are mutually exclusive (callers never set both).
         """
-        tokenizer = "unicode61" if (cjk or de) else "porter unicode61"
+        tokenizer = (
+            self.fts_tokenizer_segmented
+            if cjk
+            else "unicode61" if de else "porter unicode61"
+        )
         conn.execute("DROP TABLE IF EXISTS temp.doc_fts")
         conn.execute(
             "CREATE VIRTUAL TABLE temp.doc_fts USING fts5("
-            f"page_num UNINDEXED, text, tokenize='{tokenizer}')"
+            "page_num UNINDEXED, text, orig_text UNINDEXED,"
+            f' tokenize="{tokenizer}")'
         )
         if de:
             # Copy already-stemmed rows from the shared mirror instead of
@@ -3268,14 +3707,34 @@ class PDFCache:
             ).fetchall()
             conn.executemany(
                 "INSERT INTO temp.doc_fts (page_num, text) VALUES (?, ?)",
-                [(pn, _cjk_split(txt)) for pn, txt in rows],
+                [(pn, _segment_split(txt)) for pn, txt in rows],
             )
         else:
-            conn.execute(
-                "INSERT INTO temp.doc_fts (page_num, text)"
-                " SELECT page_num, text FROM page_text WHERE file_path = ?",
+            # Copy the already-stripped shared rows (pure SQL) when they cover
+            # every cached page; otherwise strip the latest page_text row per
+            # page here. DISTINCT: a page OCR'd in two languages has two
+            # page_text rows but one FTS row.
+            (indexed,) = conn.execute(
+                "SELECT COUNT(*) FROM pdf_search_fts WHERE file_path = ?", (path,)
+            ).fetchone()
+            (cached,) = conn.execute(
+                "SELECT COUNT(DISTINCT page_num) FROM page_text WHERE file_path = ?",
                 (path,),
-            )
+            ).fetchone()
+            if indexed == cached:
+                conn.execute(
+                    "INSERT INTO temp.doc_fts (page_num, text, orig_text)"
+                    " SELECT page_num, text, orig_text FROM pdf_search_fts"
+                    " WHERE file_path = ? ORDER BY page_num",
+                    (path,),
+                )
+            else:
+                rows = conn.execute(_LATEST_PAGE_ROWS_FOR_DOC, (path,)).fetchall()
+                conn.executemany(
+                    "INSERT INTO temp.doc_fts (page_num, text, orig_text)"
+                    " VALUES (?, ?, ?)",
+                    [(pn, *_fts_pair(txt)) for pn, txt in rows],
+                )
 
     def search_fts(
         self,
@@ -3310,9 +3769,19 @@ class PDFCache:
         if not self.fts_available:
             return []
 
-        if _contains_cjk(query):
+        if _contains_segmented(query):
             escaped = _escape_fts5_query_cjk(query)
             with self._connect() as conn:
+                # Every phrase is AND-required, so when one holds a segmented
+                # character only a page carrying one can match. A document
+                # with none returns [] here instead of re-segmenting and
+                # indexing every page: that rebuild was the whole multi-second
+                # tail of a CJK query over an English corpus. The skip is per
+                # document, never per page, so doc-local BM25 is unchanged.
+                if _contains_segmented(escaped) and not self._doc_has_segmented_text(
+                    conn, path
+                ):
+                    return []
                 try:
                     self._build_temp_page_fts(conn, path, cjk=True)
                     rows = conn.execute(
@@ -3397,7 +3866,7 @@ class PDFCache:
                 sql = (
                     "SELECT page_num,"
                     " snippet(doc_fts, 1, '', '', '...', ?),"
-                    " -bm25(doc_fts), text"
+                    " -bm25(doc_fts), text, orig_text"
                     " FROM doc_fts"
                     " WHERE doc_fts MATCH ?"
                     " ORDER BY bm25(doc_fts)"
@@ -3420,11 +3889,11 @@ class PDFCache:
         return [
             {
                 "page": int(page_num) + 1,
-                "excerpt": _whole_token_snippet(excerpt or "", text or ""),
+                "excerpt": _locate_original(excerpt or "", text or "", orig),
                 "score": float(score),
                 **({"_partial": True} if partial else {}),
             }
-            for page_num, excerpt, score, text in rows
+            for page_num, excerpt, score, text, orig in rows
         ]
 
     def search_fts_corpus(
@@ -3456,7 +3925,7 @@ class PDFCache:
         """
         if not self.fts_available or not paths:
             return None
-        if _contains_cjk(query) or self.fts_language == "de":
+        if _contains_segmented(query) or self.fts_language == "de":
             return None
         phrase, all_terms, partial = _fts5_corpus_tiers(query)
         if all_terms is None:
@@ -3468,7 +3937,7 @@ class PDFCache:
         rank_sql = (
             "SELECT file_path, page_num,"
             " snippet(pdf_search_fts, 2, '', '', '...', ?),"
-            " -bm25(pdf_search_fts), text"
+            " -bm25(pdf_search_fts), text, orig_text"
             " FROM pdf_search_fts"
             f" WHERE pdf_search_fts MATCH ? AND {in_paths}"
             " ORDER BY bm25(pdf_search_fts) LIMIT ?"
@@ -3526,7 +3995,7 @@ class PDFCache:
 
         matches: list[dict[str, Any]] = []
         seen: set[tuple[str, int]] = set()
-        for path, page_num, excerpt, score, text in rows:
+        for path, page_num, excerpt, score, text, orig in rows:
             key = (path, int(page_num))
             if key in seen:
                 continue
@@ -3535,7 +4004,7 @@ class PDFCache:
                 {
                     "path": path,
                     "page": int(page_num) + 1,
-                    "excerpt": _whole_token_snippet(excerpt or "", text or ""),
+                    "excerpt": _locate_original(excerpt or "", text or "", orig),
                     "score": float(score),
                 }
             )
@@ -3561,9 +4030,9 @@ class PDFCache:
         if not self.fts_available:
             return {}
 
-        if _contains_cjk(query):
+        if _contains_segmented(query):
             escaped = _escape_fts5_query_cjk(query)
-            needle = "".join(query.split())
+            tokens = strip_marks(query).split()
             with self._connect() as conn:
                 try:
                     rows = conn.execute(
@@ -3575,8 +4044,9 @@ class PDFCache:
                     return {}
             counts: dict[int, int] = {}
             for (page_num,) in rows:
-                text = self.get_page_text(path, int(page_num)) or ""
-                count = text.count(needle)
+                text = strip_marks(self.get_page_text(path, int(page_num)) or "")
+                per_token = [_count_token(text, tok) for tok in tokens]
+                count = sum(per_token) if all(per_token) else 0
                 if count > 0:
                     counts[int(page_num)] = count
             return counts
@@ -3616,7 +4086,9 @@ class PDFCache:
                     de_counts[int(page_num)] = count
             return de_counts
 
-        tokens_lower = [_FTS_TOKEN_STRIP.sub("", tok).lower() for tok in query.split()]
+        tokens_lower = [
+            _FTS_TOKEN_STRIP.sub("", tok).lower() for tok in strip_marks(query).split()
+        ]
         tokens_lower = [t for t in tokens_lower if t]
         if not tokens_lower:
             return {}
@@ -3694,17 +4166,19 @@ class PDFCache:
                 conn.executemany(
                     "INSERT INTO pdf_section_fts"
                     " (file_path, section_id, title, text,"
-                    " start_page, end_page, title_source)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    " start_page, end_page, title_source, orig_title, orig_text)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     [
                         (
                             path,
                             i,
-                            s.title,
-                            s.text,
+                            _fts_pair(s.title)[0],
+                            _fts_pair(s.text)[0],
                             s.start_page,
                             s.end_page,
                             s.title_source,
+                            _fts_pair(s.title)[1],
+                            _fts_pair(s.text)[1],
                         )
                         for i, s in enumerate(sections)
                     ],
@@ -3714,14 +4188,15 @@ class PDFCache:
                 (
                     path,
                     i,
-                    _cjk_split(s.title or ""),
-                    _cjk_split(s.text or ""),
+                    _segment_split(s.title or ""),
+                    _segment_split(s.text or ""),
                     s.start_page,
                     s.end_page,
                     s.title_source,
                 )
                 for i, s in enumerate(sections)
-                if _contains_cjk(s.title or "") or _contains_cjk(s.text or "")
+                if _contains_segmented(s.title or "")
+                or _contains_segmented(s.text or "")
             ]
             if cjk_sections:
                 conn.executemany(
@@ -3773,19 +4248,26 @@ class PDFCache:
             if de
             else "pdf_section_fts_cjk" if cjk else "pdf_section_fts"
         )
-        tokenizer = "unicode61" if (cjk or de) else "porter unicode61"
+        tokenizer = (
+            self.fts_tokenizer_segmented
+            if cjk
+            else "unicode61" if de else "porter unicode61"
+        )
         conn.execute("DROP TABLE IF EXISTS temp.doc_sec_fts")
         conn.execute(
             "CREATE VIRTUAL TABLE temp.doc_sec_fts USING fts5("
             "section_id UNINDEXED, title, text,"
             " start_page UNINDEXED, end_page UNINDEXED,"
-            f" title_source UNINDEXED, tokenize='{tokenizer}')"
+            " title_source UNINDEXED, orig_title UNINDEXED,"
+            f' tokenize="{tokenizer}")'
         )
+        orig = "orig_title" if src == "pdf_section_fts" else "NULL"
         conn.execute(
             "INSERT INTO temp.doc_sec_fts"
-            " (section_id, title, text, start_page, end_page, title_source)"
+            " (section_id, title, text, start_page, end_page, title_source,"
+            " orig_title)"
             " SELECT section_id, title, text, start_page, end_page,"
-            f" title_source FROM {src} WHERE file_path = ?",
+            f" title_source, {orig} FROM {src} WHERE file_path = ?",
             (path,),
         )
 
@@ -3811,7 +4293,7 @@ class PDFCache:
         """
         if not self.fts_available:
             return []
-        if _contains_cjk(query):
+        if _contains_segmented(query):
             escaped = _escape_fts5_query_cjk(query)
             with self._connect() as conn:
                 try:
@@ -3830,7 +4312,8 @@ class PDFCache:
                 # Restore original (unsplit) titles from the porter section
                 # table for clean display — unchanged from prior behavior.
                 orig = conn.execute(
-                    "SELECT section_id, title FROM pdf_section_fts"
+                    "SELECT section_id, COALESCE(orig_title, title)"
+                    " FROM pdf_section_fts"
                     " WHERE file_path = ?",
                     (path,),
                 ).fetchall()
@@ -3870,7 +4353,8 @@ class PDFCache:
                 # Restore original (unstemmed) titles from the porter
                 # section table for clean display, same as the CJK path.
                 orig = conn.execute(
-                    "SELECT section_id, title FROM pdf_section_fts"
+                    "SELECT section_id, COALESCE(orig_title, title)"
+                    " FROM pdf_section_fts"
                     " WHERE file_path = ?",
                     (path,),
                 ).fetchall()
@@ -3891,8 +4375,8 @@ class PDFCache:
             try:
                 self._build_temp_section_fts(conn, path, cjk=False)
                 sql = (
-                    "SELECT section_id, title, start_page, end_page,"
-                    " title_source, -bm25(doc_sec_fts)"
+                    "SELECT section_id, COALESCE(orig_title, title),"
+                    " start_page, end_page, title_source, -bm25(doc_sec_fts)"
                     " FROM doc_sec_fts"
                     " WHERE doc_sec_fts MATCH ?"
                     " ORDER BY bm25(doc_sec_fts)"

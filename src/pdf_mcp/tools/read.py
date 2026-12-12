@@ -33,6 +33,8 @@ from .._core import (
     mcp,
 )
 from ..suspect_cells import find_suspect_cells
+from ..merge_tables import merge as merge_tables
+from ._layout_addon import layout_tables_for_pages, table_model_field
 from ._render import _bbox_to_clip
 
 logger = logging.getLogger(__name__)
@@ -530,6 +532,17 @@ def pdf_read_pages(
             # Tables were resolved before the loop (cache hits plus one
             # isolated extraction pass); see the dispatch block above.
             page_tables = table_results.get(page_num, [])
+            # Opt-in table add-on: runs after this page's text exists, and
+            # is merged with the native tables here, never in the cache.
+            addon = layout_tables_for_pages(
+                local_path,
+                doc,
+                [page_num],
+                _core.cache,
+                page_sources={page_num: page_source} if page_source else None,
+            ).get(page_num)
+            if addon is not None:
+                page_tables = merge_tables(page_tables, addon["tables"])
 
             total_chars += len(text)
             total_images += len(page_images)
@@ -578,6 +591,8 @@ def pdf_read_pages(
             }
             if page_source is not None:
                 page_result["source"] = page_source
+            if addon is not None:
+                page_result["table_model"] = table_model_field(addon)
             if not ocr and _is_scan_with_text_layer(
                 text, sanitized_images, page_rect_list
             ):

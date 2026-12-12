@@ -56,6 +56,20 @@ class Page:
             box = (float(clip[0]), float(clip[1]), float(clip[2]), float(clip[3]))
         return _text.get_text(self._path, self.number, kind, sort=sort, clip=box)
 
+    @property
+    def rotation(self) -> int:
+        """The page's /Rotate in degrees (0, 90, 180, 270). Words and
+        get_text() geometry are in the unrotated frame; renders are rotated."""
+        if self._raw_doc is not None:
+            return int(self._raw_doc[self.number].get_rotation())
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(self._path)
+        try:
+            return int(pdf[self.number].get_rotation())
+        finally:
+            pdf.close()
+
     def count_chars(self) -> int:
         return _text.count_chars(self._path, self.number, doc=self._raw_doc)
 

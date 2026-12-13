@@ -961,6 +961,8 @@ class PDFCache:
                 conn.execute("DROP TABLE IF EXISTS page_blocks")
                 # Head text and term counts derive from page_text.
                 conn.execute("DROP TABLE IF EXISTS doc_profiles")
+                # Table add-on cells are filled from the same page words.
+                conn.execute("DROP TABLE IF EXISTS page_layout_tables")
             if extraction_version < _EXTRACTION_VERSION:
                 conn.execute(f"PRAGMA user_version = {_EXTRACTION_VERSION}")
 

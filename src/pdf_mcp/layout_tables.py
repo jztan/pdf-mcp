@@ -151,6 +151,65 @@ def _dedupe(boxes: list[list[float]], axis: str) -> list[list[float]]:
     return sorted(keep, key=lambda b: b[lo_i])
 
 
+def _text_lines(words: Sequence[Word], top: float, bottom: float) -> list[list[Word]]:
+    """Words whose centre lies in [top, bottom], grouped into text lines.
+
+    A word joins the current line when its centre is within 40% of the median
+    word height of the line's first word, so one printed line stays together
+    even when its words' baselines differ by a point.
+    """
+    inside = sorted(
+        (w for w in words if top <= (w[1] + w[3]) / 2 <= bottom),
+        key=lambda w: (w[1] + w[3]) / 2,
+    )
+    if not inside:
+        return []
+    heights = sorted(w[3] - w[1] for w in inside)
+    tol = 0.4 * heights[len(heights) // 2]
+    lines: list[list[Word]] = []
+    for w in inside:
+        cy = (w[1] + w[3]) / 2
+        if lines and cy - (lines[-1][0][1] + lines[-1][0][3]) / 2 <= tol:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    return lines
+
+
+_NIL = {"—", "–", "-", "$", "%"}
+_NUMERIC = re.compile(r"^[$(]*-?[\d,.]*\d[\d,.]*%?\)?$")
+
+
+def _is_value_line(line: list[Word], cols_pt: list[tuple[float, float]]) -> bool:
+    """A line printing a row's values: numbers or nil dashes in two or more
+    value columns (the only value column of a two-column table), and mostly
+    numbers there. A wrapped label or description holds a few rates or years
+    among words, so it is not one."""
+    hit, numeric, total = set(), 0, 0
+    for w in line:
+        cx = (w[0] + w[2]) / 2
+        j = next((j for j, (a, z) in enumerate(cols_pt) if a <= cx <= z), None)
+        if not j:
+            continue
+        for tok in str(w[4]).split():
+            total += 1
+            if tok in _NIL or _NUMERIC.match(tok):
+                numeric += 1
+                if tok not in ("$", "%"):
+                    hit.add(j)
+    enough = len(hit) >= 2 or (len(cols_pt) == 2 and len(hit) == 1)
+    return enough and numeric * 2 >= total
+
+
+def _row_for_line(line: list[Word], rows_pt: list[tuple[float, float]]) -> int:
+    """The row whose centre is nearest the line's centre, preferring rows that
+    contain it, so overlapping boxes never split or drop a line."""
+    cy = sum((w[1] + w[3]) / 2 for w in line) / len(line)
+    containing = [i for i, (a, z) in enumerate(rows_pt) if a <= cy <= z]
+    pool = containing or range(len(rows_pt))
+    return min(pool, key=lambda i: abs((rows_pt[i][0] + rows_pt[i][1]) / 2 - cy))
+
+
 def _year_row(row: list[str]) -> bool:
     """>= 2 cells that each name exactly one year: a year header row."""
     return sum(len(_YEAR.findall(c)) == 1 for c in row) >= 2
@@ -195,7 +254,10 @@ def extract_page(
         if x1 <= x0 or y1 <= y0:
             continue
         objs = structure(image.crop((x0, y0, x1, y1)), sessions, (x0, y0))
-        rows = _dedupe([b for lab, b in objs if lab == TATR_ROW], "y")
+        # Rows are not de-duplicated: TATR sometimes predicts them at half the
+        # line pitch, and keeping an arbitrary subset left gaps that dropped
+        # whole lines. Each text line picks one row below; unused rows go.
+        rows = sorted((b for lab, b in objs if lab == TATR_ROW), key=lambda b: b[1])
         cols = _dedupe([b for lab, b in objs if lab == TATR_COLUMN], "x")
         if not rows or not cols:
             continue
@@ -203,12 +265,34 @@ def extract_page(
         rows_pt = [((r[1] + y0) / SCALE, (r[3] + y0) / SCALE) for r in rows]
         cols_pt = [((c[0] + x0) / SCALE, (c[2] + x0) / SCALE) for c in cols]
         grid = [["" for _ in cols_pt] for _ in rows_pt]
-        for w in words:
-            cx, cy = (w[0] + w[2]) / 2, (w[1] + w[3]) / 2
-            ri = next((i for i, (a, z) in enumerate(rows_pt) if a <= cy <= z), None)
-            ci = next((j for j, (a, z) in enumerate(cols_pt) if a <= cx <= z), None)
-            if ri is not None and ci is not None:
-                grid[ri][ci] = (grid[ri][ci] + " " + str(w[4])).strip()
+        has_values = [False] * len(rows_pt)
+        for line in _text_lines(words, rows_pt[0][0], rows_pt[-1][1]):
+            ri = _row_for_line(line, rows_pt)
+            values = _is_value_line(line, cols_pt)
+            if values and has_values[ri]:
+                # Two lines that both carry values never share a row: give
+                # this one a row of its own (a wrapped label carries none).
+                top = min(float(w[1]) for w in line)
+                bottom = max(float(w[3]) for w in line)
+                rows.append([0.0, top * SCALE - y0, 0.0, bottom * SCALE - y0])
+                rows_pt.append((top, bottom))
+                grid.append(["" for _ in cols_pt])
+                has_values.append(False)
+                ri = len(rows_pt) - 1
+            has_values[ri] = has_values[ri] or values
+            for w in sorted(line, key=lambda w: w[0]):
+                cx = (w[0] + w[2]) / 2
+                ci = next((j for j, (a, z) in enumerate(cols_pt) if a <= cx <= z), None)
+                if ci is not None:
+                    grid[ri][ci] = (grid[ri][ci] + " " + str(w[4])).strip()
+        used = sorted(
+            (i for i, r in enumerate(grid) if any(r)), key=lambda i: rows_pt[i]
+        )
+        rows = [rows[i] for i in used]
+        rows_pt = [rows_pt[i] for i in used]
+        grid = [grid[i] for i in used]
+        if not grid:
+            continue
         header_rows = [
             i
             for i, r in enumerate(rows)

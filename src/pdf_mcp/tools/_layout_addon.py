@@ -39,6 +39,25 @@ def table_model_field(entry: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+class AddonCall:
+    """State one tool call shares across its add-on pages.
+
+    pdf_read_pages asks for one page at a time, so the model check, the
+    lock yield and the failure bound live here rather than in one
+    layout_tables_for_pages call (final review, 2026-12-13).
+    """
+
+    def __init__(self) -> None:
+        self.model: tuple[str, Any] | None = None
+        self.attempts = 0
+        self.failed: str | None = None
+
+    def ensure(self) -> tuple[str, Any]:
+        if self.model is None:
+            self.model = model_store.ensure()
+        return self.model
+
+
 def layout_tables_for_pages(
     local_path: str,
     doc: Any,
@@ -47,18 +66,21 @@ def layout_tables_for_pages(
     *,
     cap: int | None = None,
     page_sources: dict[int, str] | None = None,
+    call: AddonCall | None = None,
 ) -> dict[int, dict[str, Any]]:
     """{page: {tables, status, reason, seconds}}; {} when the add-on is off.
 
     status: ran | cached | downloading | unavailable | skipped_cap |
-    no_text_layer | ocr_page.
+    no_text_layer | ocr_page. ``cap`` counts inference attempts, failed
+    ones included; after the worker dies or times out, the rest of the
+    call's pages are reported unavailable without running.
     """
     if not _core.TABLE_ADDON:
         return {}
-    state, detail = model_store.ensure()
+    call = call or AddonCall()
+    state, detail = call.ensure()
     mid = model_store.model_id()
     out: dict[int, dict[str, Any]] = {}
-    ran = 0
     for n in page_nums:
         t0 = time.perf_counter()
         if page_sources and page_sources.get(n) == "ocr":
@@ -73,7 +95,15 @@ def layout_tables_for_pages(
         if state != "ready":
             out[n] = _entry([], state, detail, t0)
             continue
-        if cap is not None and ran >= cap:
+        if call.failed:
+            out[n] = _entry(
+                [],
+                "unavailable",
+                f"the table models failed earlier in this call: {call.failed}",
+                t0,
+            )
+            continue
+        if cap is not None and call.attempts >= cap:
             out[n] = _entry(
                 [],
                 "skipped_cap",
@@ -82,14 +112,15 @@ def layout_tables_for_pages(
                 t0,
             )
             continue
-        page = doc[n]
-        words = page.get_text("words")
-        if not words:
-            out[n] = _entry([], "no_text_layer", "this page has no text layer", t0)
-            continue
-        if ran:
-            yield_pdf_access()
         try:
+            page = doc[n]
+            words = page.get_text("words")
+            if not words:
+                out[n] = _entry([], "no_text_layer", "this page has no text layer", t0)
+                continue
+            if call.attempts:
+                yield_pdf_access()
+            call.attempts += 1
             image = (
                 page.get_pixmap(dpi=int(72 * layout_tables.SCALE))
                 .to_pil()
@@ -115,11 +146,12 @@ def layout_tables_for_pages(
                 image, words, (0.0, 0.0, w, h), str(detail)
             )
         except Exception as exc:  # noqa: BLE001 - the add-on is optional
+            if isinstance(exc, layout_tables.WorkerFailed):
+                call.failed = str(exc)
             out[n] = _entry(
                 [], "unavailable", f"the table add-on failed on this page: {exc}", t0
             )
             continue
-        ran += 1
         cache.save_layout_tables(local_path, n, mid, tables)
         out[n] = _entry(tables, "ran", None, t0)
     return out

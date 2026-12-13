@@ -34,7 +34,7 @@ from .._core import (
 )
 from ..suspect_cells import find_suspect_cells
 from ..merge_tables import merge as merge_tables
-from ._layout_addon import layout_tables_for_pages, table_model_field
+from ._layout_addon import AddonCall, layout_tables_for_pages, table_model_field
 from ._render import _bbox_to_clip
 
 logger = logging.getLogger(__name__)
@@ -445,6 +445,7 @@ def pdf_read_pages(
         total_images = 0
         total_tables = 0
 
+        addon_call = AddonCall()  # one model check and failure bound per call
         for page_num in page_nums:
             page_source: str | None = None
 
@@ -540,6 +541,7 @@ def pdf_read_pages(
                 [page_num],
                 _core.cache,
                 page_sources={page_num: page_source} if page_source else None,
+                call=addon_call,
             ).get(page_num)
             if addon is not None:
                 page_tables = merge_tables(page_tables, addon["tables"])

@@ -265,3 +265,87 @@ def test_row_bboxes_in_pdf_points_on_rotated_page(
         assert 0 <= x0 < x1 <= img.width and 0 <= y0 < y1 <= img.height
         crop = img.crop((int(x0), int(y0), int(x1) + 1, int(y1) + 1))
         assert crop.getextrema()[0] < 128, f"no ink under word {w[4]!r}"
+
+
+@pytest.fixture
+def three_page_pdf(tmp_path):
+    doc = pymupdf.open()
+    for _ in range(3):
+        _financial_page(doc)
+    path = tmp_path / "fin3.pdf"
+    doc.save(path)
+    doc.close()
+    return str(path)
+
+
+class TestPerCallBounds:
+    """Final review findings: the read path calls the add-on once per page,
+    so lock yields, the download check and failure bounds must span the
+    whole tool call, not one page."""
+
+    def test_read_yields_pdf_lock_between_inference_pages(
+        self, addon_on, three_page_pdf, monkeypatch
+    ):
+        yields = []
+        monkeypatch.setattr(_layout_addon, "yield_pdf_access", lambda: yields.append(1))
+        r = pdf_read_pages(three_page_pdf, "1-3")
+        assert [p["table_model"]["status"] for p in r["pages"]] == ["ran"] * 3
+        assert len(yields) == 2
+
+    def test_ensure_runs_once_per_read_call(
+        self, addon_on, three_page_pdf, monkeypatch
+    ):
+        seen = []
+
+        def ensure(**kw):
+            seen.append(1)
+            return ("ready", "/models")
+
+        monkeypatch.setattr(model_store, "ensure", ensure)
+        pdf_read_pages(three_page_pdf, "1-3")
+        assert len(seen) == 1
+
+    def test_worker_failure_stops_the_rest_of_the_call(
+        self, addon_on, three_page_pdf, monkeypatch
+    ):
+        calls = []
+
+        def dead(*a):
+            calls.append(1)
+            raise layout_tables.WorkerFailed("the table model worker stopped")
+
+        monkeypatch.setattr(layout_tables, "extract_page_isolated", dead)
+        r = pdf_read_pages(three_page_pdf, "1-3")
+        statuses = [p["table_model"] for p in r["pages"]]
+        assert len(calls) == 1
+        assert all(s["status"] == "unavailable" for s in statuses)
+        assert "earlier in this call" in statuses[2]["reason"]
+
+    def test_search_cap_counts_failed_attempts(
+        self, addon_on, three_page_pdf, monkeypatch
+    ):
+        calls = []
+
+        def flaky(*a):
+            calls.append(1)
+            raise RuntimeError("bad page")
+
+        monkeypatch.setattr(layout_tables, "extract_page_isolated", flaky)
+        with open_pdf(three_page_pdf) as doc:
+            out = _layout_addon.layout_tables_for_pages(
+                three_page_pdf, doc, [0, 1, 2], _core.cache, cap=2
+            )
+        assert len(calls) == 2
+        assert out[2]["status"] == "skipped_cap"
+
+    def test_page_access_error_stays_inline(
+        self, addon_on, three_page_pdf, monkeypatch
+    ):
+        class Boom:
+            def __getitem__(self, n):
+                raise RuntimeError("cannot load page")
+
+        out = _layout_addon.layout_tables_for_pages(
+            three_page_pdf, Boom(), [0], _core.cache
+        )
+        assert out[0]["status"] == "unavailable"

@@ -262,6 +262,14 @@ PAGE_TIMEOUT = 120.0
 STUB_MODELS = ":stub:"
 
 
+class WorkerFailed(RuntimeError):
+    """The child process died or stopped answering (not a per-page error)."""
+
+
+class WorkerTimeout(WorkerFailed, TimeoutError):
+    """The child took longer than PAGE_TIMEOUT on one page."""
+
+
 class _NullSessions:
     """Finds no table; ':raise' / ':hang' suffixes exercise the error paths."""
 
@@ -395,11 +403,14 @@ class _Worker:
                 if answered:
                     status, payload = self.conn.recv()
             except (EOFError, OSError) as exc:
+                code = self.proc.exitcode if self.proc is not None else None
                 self._kill()
-                raise RuntimeError(f"the table model worker stopped: {exc}") from exc
+                raise WorkerFailed(
+                    f"the table model worker stopped (exit code {code}): {exc}"
+                ) from exc
             if not answered:
                 self._kill()
-                raise TimeoutError(
+                raise WorkerTimeout(
                     f"table models took over {PAGE_TIMEOUT:.0f} s on this page"
                 )
             self.pages += 1

@@ -225,3 +225,82 @@ def test_shipped_pins_match_the_accepted_export():
     assert pins["assets"]["tatr_structure"]["sha256"] == (
         "eb3f73bcb70e0ea12984ab556be7c1c24a73f7b7e062aca70f25b67bf0031692"
     )
+
+
+def _place(root: Path, heron: bytes = HERON, tatr: bytes = TATR) -> None:
+    (root / "models" / "t1").mkdir(parents=True)
+    (root / "models" / "t1" / "heron.onnx").write_bytes(heron)
+    (root / "models" / "t1" / "tatr_structure.onnx").write_bytes(tatr)
+
+
+def test_status_off_when_disabled(tmp_path):
+    s = ms.status(False, cache_dir=tmp_path, pins=_pins())
+    assert s == {
+        "enabled": False,
+        "status": "off",
+        "model_id": ms.model_id(_pins()),
+    }
+
+
+def test_status_never_downloads(server, tmp_path):
+    _serve(server)
+    s = ms.status(True, cache_dir=tmp_path, pins=_pins())
+    assert s["status"] == "not_downloaded"
+    assert "pdf-mcp-warm --table-models" in s["reason"]
+    time.sleep(0.2)
+    assert server.hits == {}
+    assert not (tmp_path / "models").exists()
+
+
+def test_status_downloaded_without_hashing(tmp_path, monkeypatch):
+    _place(tmp_path)
+    monkeypatch.setattr(ms, "_sha256", lambda p: pytest.fail("status hashed"))
+    s = ms.status(True, cache_dir=tmp_path, pins=_pins())
+    assert s["status"] == "downloaded"
+    assert "reason" not in s
+
+
+def test_status_wrong_size_is_not_downloaded(tmp_path):
+    _place(tmp_path, heron=b"short")
+    assert ms.status(True, cache_dir=tmp_path, pins=_pins())["status"] == (
+        "not_downloaded"
+    )
+
+
+def test_status_downloading(server, tmp_path):
+    server.routes["/t1/heron.onnx"] = 2.0
+    server.routes["/t1/tatr_structure.onnx"] = 2.0
+    ms.ensure(cache_dir=tmp_path, pins=_pins(), base=server.base)
+    assert ms.status(True, cache_dir=tmp_path, pins=_pins())["status"] == (
+        "downloading"
+    )
+
+
+def test_status_failed_check(server, tmp_path):
+    _serve(server, heron=b"x" * len(HERON))
+    _wait_ready(tmp_path, _pins(), server.base)
+    s = ms.status(True, cache_dir=tmp_path, pins=_pins())
+    assert s["status"] == "failed"
+    assert "restart" in s["reason"]
+
+
+def test_status_reports_last_error_without_consuming_it(tmp_path):
+    dead = "http://127.0.0.1:9"
+    _wait_ready(tmp_path, _pins(), dead)  # consumes the first error
+    ms.ensure(cache_dir=tmp_path, pins=_pins(), base=dead)
+    deadline = time.time() + 10
+    while ms._thread is not None and ms._thread.is_alive():
+        assert time.time() < deadline
+        time.sleep(0.05)
+    first = ms.status(True, cache_dir=tmp_path, pins=_pins())
+    assert first["status"] == "not_downloaded"
+    assert "failed" in first["reason"]
+    state, reason = ms.ensure(cache_dir=tmp_path, pins=_pins(), base=dead)
+    assert state == "unavailable" and "failed" in reason  # still reported
+
+
+def test_status_missing_extra(tmp_path, monkeypatch):
+    monkeypatch.setattr(ms, "_runtime_available", lambda: False)
+    s = ms.status(True, cache_dir=tmp_path, pins=_pins())
+    assert s["status"] == "missing_extra"
+    assert "pdf-mcp[tables]" in s["reason"]

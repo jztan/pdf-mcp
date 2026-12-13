@@ -17,7 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in exactly one row, so a value never shows up under another row's label.
   `pdf_search` table context uses them too. The models (about 290 MB) download on first use and are checked
   against pinned SHA-256 digests; `pdf-mcp-warm --table-models` fetches them
-  ahead of time. Off by default, and with it off nothing changes. See
+  ahead of time. `server_info` reports whether the add-on is on and whether
+  its models are downloaded (`features.extraction.table_addon`). Off by
+  default, and with it off nothing changes. See
   THIRD_PARTY_NOTICES.md for the model licences (Apache-2.0 and MIT).
 
 ## [3.9.0] - 2026-12-12

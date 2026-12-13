@@ -236,6 +236,63 @@ def ensure(
     return "downloading", PREFETCH_HINT
 
 
+def status(
+    enabled: bool,
+    *,
+    cache_dir: Path | None = None,
+    pins: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read-only add-on state for server_info: never downloads, never hashes.
+
+    status is off | missing_extra | not_downloaded | downloading |
+    downloaded | failed. "downloaded" means every pinned file is present at
+    its pinned size; the sha256 check still runs on first use.
+    """
+    pins = load_pins() if pins is None else pins
+    out: dict[str, Any] = {"enabled": enabled, "model_id": model_id(pins)}
+
+    def done(state: str, reason: str | None = None) -> dict[str, Any]:
+        out["status"] = state
+        if reason:
+            out["reason"] = reason
+        return out
+
+    if not enabled:
+        return done("off")
+    if not _runtime_available():
+        return done("missing_extra", EXTRA_HINT)
+    if _thread is not None and _thread.is_alive():
+        return done("downloading", PREFETCH_HINT)
+    if _failed:
+        return done(
+            "failed",
+            f"the downloaded table models failed their check ({_failed}); "
+            "not retried until the server restarts",
+        )
+    cache_dir = _cache_dir if cache_dir is None else cache_dir
+    if cache_dir is not None:
+        root = models_dir(cache_dir, pins["tag"])
+        sizes_ok = True
+        for asset in pins["assets"].values():
+            try:
+                sizes_ok &= (root / asset["file"]).stat().st_size == asset["size"]
+            except OSError:
+                sizes_ok = False
+        if sizes_ok:
+            return done("downloaded")
+    if _last_error is not None:
+        return done(
+            "not_downloaded",
+            f"the last table model download failed ({_last_error}); "
+            "it is retried on the next call",
+        )
+    return done(
+        "not_downloaded",
+        "the models (about 290 MB) download on the first call that needs "
+        "them; run pdf-mcp-warm --table-models to fetch them ahead of time",
+    )
+
+
 def _reset_for_tests() -> None:
     global _thread, _failed, _last_error  # noqa: PLW0603
     if _thread is not None:

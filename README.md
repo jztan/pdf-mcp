@@ -209,6 +209,8 @@ pdf-mcp works out of the box. To restrict which paths and URL hosts the
 server may touch, tune cache and worker settings, or add your own
 content-trust phrases, see **[docs/configuration.md](docs/configuration.md)**.
 
+**Optional table add-on:** `pip install "pdf-mcp[tables]"` and set `[tables] layout_model = true` to read tables drawn without ruling lines (most financial statements). See [docs/tool-reference.md](docs/tool-reference.md#pdf_read_pages).
+
 ## Roadmap
 
 See [ROADMAP.md](docs/ROADMAP.md) for planned features and release history.

@@ -420,3 +420,34 @@ class TestMainRemoteBackend:
         out = capsys.readouterr().err
         assert "error:" in out
         assert "base_url" in out
+
+
+class TestTableModelsFlag:
+    """pdf-mcp-warm --table-models: prefetch the add-on's ONNX models."""
+
+    def test_table_models_flag(self, tmp_path, monkeypatch, capsys):
+        from pdf_mcp import model_store, warm_cli
+
+        states = iter([("downloading", "x"), ("ready", "/m/dir")])
+        monkeypatch.setattr(model_store, "ensure", lambda **kw: next(states))
+        monkeypatch.setattr(warm_cli, "_POLL_SECONDS", 0.0)
+        monkeypatch.setenv("PDF_MCP_CACHE_DIR", str(tmp_path))
+        assert warm_cli.main(["--table-models"]) == 0
+        assert "/m/dir" in capsys.readouterr().out
+
+    def test_table_models_unavailable_exits_1(self, tmp_path, monkeypatch, capsys):
+        from pdf_mcp import model_store, warm_cli
+
+        monkeypatch.setattr(
+            model_store, "ensure", lambda **kw: ("unavailable", "offline")
+        )
+        monkeypatch.setenv("PDF_MCP_CACHE_DIR", str(tmp_path))
+        assert warm_cli.main(["--table-models"]) == 1
+        assert "offline" in capsys.readouterr().err
+
+    def test_no_paths_no_flag_errors(self, capsys):
+        from pdf_mcp import warm_cli
+
+        with pytest.raises(SystemExit) as exc:
+            warm_cli.main([])
+        assert exc.value.code == 2

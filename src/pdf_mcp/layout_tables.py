@@ -13,6 +13,7 @@ ONNX opset 17. See THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 import re
+import statistics
 import threading
 from pathlib import Path
 from typing import Any, Sequence
@@ -23,7 +24,7 @@ from .extractor import _columns_reliable
 
 #: Bump when thresholds, header resolution or the output shape change: it
 #: keys the page_layout_tables cache rows.
-LAYOUT_TABLE_VERSION = 1
+LAYOUT_TABLE_VERSION = 2
 
 SCALE = 2.0
 PAD = 30
@@ -39,6 +40,8 @@ MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 _YEAR = re.compile(r"\b20\d{2}\b")
+_DIGIT = re.compile(r"\d")
+_LETTER = re.compile(r"[^\W\d_]")
 
 Word = Sequence[Any]  # (x0, y0, x1, y1, text, ...) in PDF points
 
@@ -215,14 +218,58 @@ def _year_row(row: list[str]) -> bool:
     return sum(len(_YEAR.findall(c)) == 1 for c in row) >= 2
 
 
+def _col_of(w: Word, cols_pt: list[tuple[float, float]]) -> int | None:
+    cx = (w[0] + w[2]) / 2
+    return next((j for j, (a, z) in enumerate(cols_pt) if a <= cx <= z), None)
+
+
+def _header_cells(line: list[Word], cols_pt: list[tuple[float, float]]) -> list[str]:
+    """One line as header cells, with a spanning phrase in every column it
+    covers.
+
+    Words closer than 0.8 x their height form one phrase. A phrase whose
+    words fall in two or more columns, and that is neither numbers side by
+    side nor the same words repeated per column, is a spanning label ("As of
+    December 31," over two year columns): each column it touches gets the
+    whole phrase.
+    """
+    ws = sorted(line, key=lambda w: w[0])
+    gap = 0.8 * statistics.median(float(w[3]) - float(w[1]) for w in ws)
+    phrases: list[list[Word]] = [[ws[0]]]
+    for w in ws[1:]:
+        if float(w[0]) - float(phrases[-1][-1][2]) > gap:
+            phrases.append([w])
+        else:
+            phrases[-1].append(w)
+    cells = ["" for _ in cols_pt]
+    for ph in phrases:
+        hit = [(_col_of(w, cols_pt), str(w[4])) for w in ph]
+        cols = sorted({j for j, _ in hit if j is not None})
+        pieces = [" ".join(t for j2, t in hit if j2 == j) for j in cols]
+        spans = len(cols) >= 2 and len(set(pieces)) > 1
+        if spans and any(_LETTER.search(p) and not _DIGIT.search(p) for p in pieces):
+            text = " ".join(t for _, t in hit)
+            for j in range(cols[0], cols[-1] + 1):
+                cells[j] = (cells[j] + " " + text).strip()
+        else:
+            for col, t in hit:
+                if col is not None:
+                    cells[col] = (cells[col] + " " + t).strip()
+    return cells
+
+
 def resolve_header(
-    grid: list[list[str]], header_rows: list[int]
+    grid: list[list[str]],
+    header_rows: list[int],
+    header_grid: list[list[str]] | None = None,
 ) -> tuple[list[str], list[list[str]], list[int]]:
     """(header, body, body row indices into grid).
 
     TATR's own column-header rows win when it found any at the top of the
     table; otherwise the first year row and everything above it (the
     measured rule); otherwise the first row, as the native finder does.
+    header_grid, when given, supplies the header text (spanning phrases
+    spread, see _header_cells); grid decides where the header ends.
     """
     if not grid:
         return [], [], []
@@ -232,8 +279,9 @@ def resolve_header(
     if top == 0:
         top = next((i + 1 for i, r in enumerate(grid) if _year_row(r)), 1)
     ncols = len(grid[0])
+    src = grid if header_grid is None else header_grid
     header = [
-        " / ".join(grid[r][c] for r in range(top) if grid[r][c]) for c in range(ncols)
+        " / ".join(src[r][c] for r in range(top) if src[r][c]) for c in range(ncols)
     ]
     return header, grid[top:], list(range(top, len(grid)))
 
@@ -265,6 +313,7 @@ def extract_page(
         rows_pt = [((r[1] + y0) / SCALE, (r[3] + y0) / SCALE) for r in rows]
         cols_pt = [((c[0] + x0) / SCALE, (c[2] + x0) / SCALE) for c in cols]
         grid = [["" for _ in cols_pt] for _ in rows_pt]
+        head_grid = [["" for _ in cols_pt] for _ in rows_pt]
         has_values = [False] * len(rows_pt)
         for line in _text_lines(words, rows_pt[0][0], rows_pt[-1][1]):
             ri = _row_for_line(line, rows_pt)
@@ -277,6 +326,7 @@ def extract_page(
                 rows.append([0.0, top * SCALE - y0, 0.0, bottom * SCALE - y0])
                 rows_pt.append((top, bottom))
                 grid.append(["" for _ in cols_pt])
+                head_grid.append(["" for _ in cols_pt])
                 has_values.append(False)
                 ri = len(rows_pt) - 1
             has_values[ri] = has_values[ri] or values
@@ -285,12 +335,16 @@ def extract_page(
                 ci = next((j for j, (a, z) in enumerate(cols_pt) if a <= cx <= z), None)
                 if ci is not None:
                     grid[ri][ci] = (grid[ri][ci] + " " + str(w[4])).strip()
+            for j, text in enumerate(_header_cells(line, cols_pt)):
+                if text:
+                    head_grid[ri][j] = (head_grid[ri][j] + " " + text).strip()
         used = sorted(
             (i for i, r in enumerate(grid) if any(r)), key=lambda i: rows_pt[i]
         )
         rows = [rows[i] for i in used]
         rows_pt = [rows_pt[i] for i in used]
         grid = [grid[i] for i in used]
+        head_grid = [head_grid[i] for i in used]
         if not grid:
             continue
         header_rows = [
@@ -298,7 +352,7 @@ def extract_page(
             for i, r in enumerate(rows)
             if any(h[1] <= (r[1] + r[3]) / 2 <= h[3] for h in heads)
         ]
-        header, body, body_idx = resolve_header(grid, header_rows)
+        header, body, body_idx = resolve_header(grid, header_rows, head_grid)
         bx0, bx1 = cols_pt[0][0], cols_pt[-1][1]
         row_bboxes = [
             [

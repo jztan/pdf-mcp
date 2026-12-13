@@ -256,6 +256,24 @@ class TestIsolatedWorker:
         assert lt._WORKER.proc is None
         assert not proc.is_alive()
 
+    def test_idle_timer_firing_early_still_shuts_down(self, monkeypatch):
+        """Windows' monotonic clock ticks in ~16 ms steps, so a timer can
+        fire before the clock says IDLE_SECONDS have passed. With no page
+        since the timer was set, the child must still go."""
+        monkeypatch.setattr(lt, "IDLE_SECONDS", 3600)
+        lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS)
+        lt._WORKER.timer.cancel()
+        lt._WORKER._idle_check(lt._WORKER.generation)
+        assert lt._WORKER.proc is None
+
+    def test_stale_idle_timer_spares_a_used_child(self, monkeypatch):
+        monkeypatch.setattr(lt, "IDLE_SECONDS", 3600)
+        lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS)
+        stale = lt._WORKER.generation
+        lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS)
+        lt._WORKER._idle_check(stale)
+        assert lt._WORKER.proc is not None
+
     def test_busy_child_is_not_shut_down(self, monkeypatch):
         import time
 

@@ -312,28 +312,27 @@ class _Worker:
         self.models_dir: str | None = None
         self.pages = 0
         self.timer: threading.Timer | None = None
-        self.last_used = 0.0
+        self.generation = 0
 
     @property
     def pid(self) -> int | None:
         return self.proc.pid if self.proc is not None else None
 
-    def _idle_check(self) -> None:
-        import time
-
+    def _idle_check(self, generation: int) -> None:
+        # A generation, not a clock check: Windows' monotonic clock ticks
+        # in ~16 ms steps, so a timer can fire before the clock agrees
+        # IDLE_SECONDS have passed, and a clock check then never retried.
         with self.lock:
-            if self.proc is not None and (
-                time.monotonic() - self.last_used >= IDLE_SECONDS
-            ):
+            if self.proc is not None and generation == self.generation:
                 self._kill()
 
     def _arm_idle_timer(self) -> None:
-        import time
-
-        self.last_used = time.monotonic()
+        self.generation += 1
         if self.timer is not None:
             self.timer.cancel()
-        self.timer = threading.Timer(IDLE_SECONDS, self._idle_check)
+        self.timer = threading.Timer(
+            IDLE_SECONDS, self._idle_check, args=(self.generation,)
+        )
         self.timer.daemon = True
         self.timer.start()
 

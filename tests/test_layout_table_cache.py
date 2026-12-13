@@ -70,3 +70,15 @@ def test_stats_count_layout_tables(cache, pdf):
     cache.save_layout_tables(pdf, 0, "m1", TABLES)
     cache.save_layout_tables(pdf, 1, "m1", [])
     assert cache.get_stats()["total_layout_tables"] == 1
+
+
+def test_dropped_on_extraction_version_bump(cache, pdf, tmp_path):
+    """Add-on cells are filled from the same words page_text comes from, so a
+    text-extraction change must not leave old add-on cells cached."""
+    import sqlite3
+
+    cache.save_layout_tables(pdf, 0, "m1", TABLES)
+    with sqlite3.connect(cache.db_path) as conn:
+        conn.execute("PRAGMA user_version = 1")
+    reopened = PDFCache(cache_dir=cache.cache_dir, ttl_hours=1)
+    assert reopened.get_layout_tables(pdf, 0, "m1") is None

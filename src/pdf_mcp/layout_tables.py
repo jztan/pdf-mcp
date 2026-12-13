@@ -176,6 +176,31 @@ def _text_lines(words: Sequence[Word], top: float, bottom: float) -> list[list[W
     return lines
 
 
+_NIL = {"—", "–", "-", "$", "%"}
+_NUMERIC = re.compile(r"^[$(]*-?[\d,.]*\d[\d,.]*%?\)?$")
+
+
+def _is_value_line(line: list[Word], cols_pt: list[tuple[float, float]]) -> bool:
+    """A line printing a row's values: numbers or nil dashes in two or more
+    value columns (the only value column of a two-column table), and mostly
+    numbers there. A wrapped label or description holds a few rates or years
+    among words, so it is not one."""
+    hit, numeric, total = set(), 0, 0
+    for w in line:
+        cx = (w[0] + w[2]) / 2
+        j = next((j for j, (a, z) in enumerate(cols_pt) if a <= cx <= z), None)
+        if not j:
+            continue
+        for tok in str(w[4]).split():
+            total += 1
+            if tok in _NIL or _NUMERIC.match(tok):
+                numeric += 1
+                if tok not in ("$", "%"):
+                    hit.add(j)
+    enough = len(hit) >= 2 or (len(cols_pt) == 2 and len(hit) == 1)
+    return enough and numeric * 2 >= total
+
+
 def _row_for_line(line: list[Word], rows_pt: list[tuple[float, float]]) -> int:
     """The row whose centre is nearest the line's centre, preferring rows that
     contain it, so overlapping boxes never split or drop a line."""
@@ -240,14 +265,29 @@ def extract_page(
         rows_pt = [((r[1] + y0) / SCALE, (r[3] + y0) / SCALE) for r in rows]
         cols_pt = [((c[0] + x0) / SCALE, (c[2] + x0) / SCALE) for c in cols]
         grid = [["" for _ in cols_pt] for _ in rows_pt]
+        has_values = [False] * len(rows_pt)
         for line in _text_lines(words, rows_pt[0][0], rows_pt[-1][1]):
             ri = _row_for_line(line, rows_pt)
+            values = _is_value_line(line, cols_pt)
+            if values and has_values[ri]:
+                # Two lines that both carry values never share a row: give
+                # this one a row of its own (a wrapped label carries none).
+                top = min(float(w[1]) for w in line)
+                bottom = max(float(w[3]) for w in line)
+                rows.append([0.0, top * SCALE - y0, 0.0, bottom * SCALE - y0])
+                rows_pt.append((top, bottom))
+                grid.append(["" for _ in cols_pt])
+                has_values.append(False)
+                ri = len(rows_pt) - 1
+            has_values[ri] = has_values[ri] or values
             for w in sorted(line, key=lambda w: w[0]):
                 cx = (w[0] + w[2]) / 2
                 ci = next((j for j, (a, z) in enumerate(cols_pt) if a <= cx <= z), None)
                 if ci is not None:
                     grid[ri][ci] = (grid[ri][ci] + " " + str(w[4])).strip()
-        used = [i for i, r in enumerate(grid) if any(r)]
+        used = sorted(
+            (i for i, r in enumerate(grid) if any(r)), key=lambda i: rows_pt[i]
+        )
         rows = [rows[i] for i in used]
         rows_pt = [rows_pt[i] for i in used]
         grid = [grid[i] for i in used]

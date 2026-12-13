@@ -107,7 +107,13 @@ def test_declined_chart_reason_surfaced_in_response(call):
     assert any("multivalued" in n for n in chart["diagnostics"]["notes"])
 
 
-def test_detect_charts_flag(call_read):
+def test_detect_charts_flag(call_read, monkeypatch):
+    # The probe's 250 ms wall-clock budget is product behaviour (None means
+    # unknown); a loaded Windows CI runner can exceed it, so this wiring test
+    # gives it room.
+    from pdf_mcp import chart_extractor
+
+    monkeypatch.setattr(chart_extractor.detect_charts_signal, "__defaults__", (60_000,))
     r = call_read(
         path=str(SYN / "line_color_linear.pdf"), pages="1", detect_charts=True
     )

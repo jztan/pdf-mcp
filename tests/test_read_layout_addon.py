@@ -14,6 +14,12 @@ PROSE = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _in_process_inference(monkeypatch):
+    """Stub sessions cannot cross into the worker process."""
+    monkeypatch.setattr(layout_tables, "ISOLATE", False)
+
+
 def _financial_page(doc):
     """Prose that repeats the table's terms, an unruled two-year table, and a
     ruled datasheet table, on one page."""

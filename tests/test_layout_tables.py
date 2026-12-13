@@ -196,3 +196,80 @@ def test_onnx_parity_20_pages():
         got = lt.heron_table_queries(logits)
         want = lt.heron_table_queries(ref["logits"])
         assert got == want, f"page {i}"
+
+
+class TestIsolatedWorker:
+    """Inference runs in a child process that is restarted every
+    RECYCLE_PAGES pages, so the server's memory stays bounded (onnxruntime
+    grew an in-process add-on to 4 GB over 150 report pages)."""
+
+    @pytest.fixture(autouse=True)
+    def _worker(self, monkeypatch):
+        monkeypatch.setattr(lt, "ISOLATE", True)
+        lt._WORKER.close()
+        yield
+        lt._WORKER.close()
+
+    def test_runs_in_a_child_process(self):
+        import os
+
+        out = lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS)
+        assert out == []
+        assert lt._WORKER.pid not in (None, os.getpid())
+
+    def test_recycled_every_n_pages(self, monkeypatch):
+        monkeypatch.setattr(lt, "RECYCLE_PAGES", 2)
+        pids = []
+        for _ in range(5):
+            lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS)
+            pids.append(lt._WORKER.pid)
+        assert pids[0] == pids[1] != pids[2] == pids[3] != pids[4]
+
+    def test_dead_child_is_replaced(self):
+        lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS)
+        first = lt._WORKER.pid
+        lt._WORKER.proc.kill()
+        lt._WORKER.proc.join()
+        assert lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS) == []
+        assert lt._WORKER.pid != first
+
+    def test_child_error_raises_in_parent(self):
+        with pytest.raises(RuntimeError, match="boom"):
+            lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS + ":raise")
+
+    def test_timeout_kills_child(self, monkeypatch):
+        monkeypatch.setattr(lt, "PAGE_TIMEOUT", 0.5)
+        with pytest.raises(TimeoutError):
+            lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS + ":hang")
+        assert lt._WORKER.proc is None
+
+    def test_idle_child_shuts_down(self, monkeypatch):
+        import time
+
+        monkeypatch.setattr(lt, "IDLE_SECONDS", 0.3)
+        lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS)
+        proc = lt._WORKER.proc
+        assert proc is not None
+        deadline = time.monotonic() + 5
+        while lt._WORKER.proc is not None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert lt._WORKER.proc is None
+        assert not proc.is_alive()
+
+    def test_busy_child_is_not_shut_down(self, monkeypatch):
+        import time
+
+        monkeypatch.setattr(lt, "IDLE_SECONDS", 0.5)
+        lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS)
+        first = lt._WORKER.pid
+        for _ in range(4):
+            time.sleep(0.2)
+            lt.extract_page_isolated(IMG, [], PAGE, lt.STUB_MODELS)
+        assert lt._WORKER.pid == first
+
+    def test_in_process_when_not_isolated(self, monkeypatch):
+        monkeypatch.setattr(lt, "ISOLATE", False)
+        sess = StubSessions([])
+        monkeypatch.setattr(lt.Sessions, "get", classmethod(lambda c, d: sess))
+        assert lt.extract_page_isolated(IMG, [], PAGE, "/models") == []
+        assert lt._WORKER.proc is None

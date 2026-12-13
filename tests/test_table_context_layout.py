@@ -40,6 +40,12 @@ RULED = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _in_process_inference(monkeypatch):
+    """Stub sessions cannot cross into the worker process."""
+    monkeypatch.setattr(layout_tables, "ISOLATE", False)
+
+
 def _page(doc):
     page = doc.new_page(width=612, height=792)
     page.insert_text(

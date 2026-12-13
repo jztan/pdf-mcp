@@ -240,3 +240,188 @@ def extract_page(
             }
         )
     return tables
+
+
+# ---- Isolated inference ----------------------------------------------------
+#
+# onnxruntime grew an in-process add-on from 0.5 GB to 3.6-4.1 GB over
+# 60-150 annual-report pages without levelling off (2026-12-13; TATR's
+# variable input shapes cost ~135 MB each, and neither disabling the arena
+# nor arena shrinkage stopped it). Inference therefore runs in a child
+# process that is replaced every RECYCLE_PAGES pages and shut down when idle,
+# which bounds the memory whatever the cause, and keeps the measured pipeline unchanged.
+
+#: Run inference in a recycled child process. Tests set False.
+ISOLATE = True
+RECYCLE_PAGES = 10
+#: Shut the child down after this long with no page, so an idle server
+#: holds none of its memory (startup costs ~0.4 s).
+IDLE_SECONDS = 30.0
+PAGE_TIMEOUT = 120.0
+#: A models_dir that makes the child use a no-op session (tests only).
+STUB_MODELS = ":stub:"
+
+
+class _NullSessions:
+    """Finds no table; ':raise' / ':hang' suffixes exercise the error paths."""
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+
+    def heron(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if self.mode.endswith(":raise"):
+            raise RuntimeError("boom")
+        if self.mode.endswith(":hang"):
+            import time
+
+            time.sleep(3600)
+        return (
+            np.full((1, 1, 17), -10.0, dtype=np.float32),
+            np.zeros((1, 1, 4), dtype=np.float32),
+        )
+
+
+def _child_main(conn: Any, models_dir: str) -> None:
+    from PIL import Image
+
+    sessions: Any = (
+        _NullSessions(models_dir)
+        if models_dir.startswith(STUB_MODELS)
+        else Sessions(models_dir)
+    )
+    while True:
+        try:
+            msg = conn.recv()
+        except EOFError:
+            return
+        if msg is None:
+            return
+        mode, size, data, words, rect = msg
+        try:
+            image = Image.frombytes(mode, size, data)
+            conn.send(("ok", extract_page(image, words, rect, sessions)))
+        except Exception as exc:  # noqa: BLE001 - reported to the parent
+            conn.send(("err", f"{type(exc).__name__}: {exc}"))
+
+
+class _Worker:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.proc: Any = None
+        self.conn: Any = None
+        self.models_dir: str | None = None
+        self.pages = 0
+        self.timer: threading.Timer | None = None
+        self.last_used = 0.0
+
+    @property
+    def pid(self) -> int | None:
+        return self.proc.pid if self.proc is not None else None
+
+    def _idle_check(self) -> None:
+        import time
+
+        with self.lock:
+            if self.proc is not None and (
+                time.monotonic() - self.last_used >= IDLE_SECONDS
+            ):
+                self._kill()
+
+    def _arm_idle_timer(self) -> None:
+        import time
+
+        self.last_used = time.monotonic()
+        if self.timer is not None:
+            self.timer.cancel()
+        self.timer = threading.Timer(IDLE_SECONDS, self._idle_check)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def _kill(self) -> None:
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
+        if self.proc is not None:
+            try:
+                self.conn.send(None)
+            except (OSError, ValueError):
+                pass
+            self.proc.join(timeout=2)
+            if self.proc.is_alive():
+                self.proc.kill()
+                self.proc.join()
+            self.conn.close()
+        self.proc = self.conn = None
+        self.pages = 0
+
+    def _start(self, models_dir: str) -> None:
+        import multiprocessing as mp
+
+        ctx = mp.get_context("spawn")
+        parent, child = ctx.Pipe()
+        self.proc = ctx.Process(
+            target=_child_main,
+            args=(child, models_dir),
+            name="pdf-mcp-table-models",
+            daemon=True,
+        )
+        self.proc.start()
+        child.close()
+        self.conn = parent
+        self.models_dir = models_dir
+        self.pages = 0
+
+    def run(
+        self, image: Any, words: Sequence[Word], rect: Sequence[float], models_dir: str
+    ) -> list[dict[str, Any]]:
+        with self.lock:
+            if (
+                self.proc is None
+                or not self.proc.is_alive()
+                or self.models_dir != models_dir
+                or self.pages >= RECYCLE_PAGES
+            ):
+                self._kill()
+                self._start(models_dir)
+            msg = (
+                image.mode,
+                image.size,
+                image.tobytes(),
+                [tuple(w[:5]) for w in words],
+                tuple(rect),
+            )
+            try:
+                self.conn.send(msg)
+                answered = self.conn.poll(PAGE_TIMEOUT)
+                if answered:
+                    status, payload = self.conn.recv()
+            except (EOFError, OSError) as exc:
+                self._kill()
+                raise RuntimeError(f"the table model worker stopped: {exc}") from exc
+            if not answered:
+                self._kill()
+                raise TimeoutError(
+                    f"table models took over {PAGE_TIMEOUT:.0f} s on this page"
+                )
+            self.pages += 1
+            self._arm_idle_timer()
+            if status == "err":
+                raise RuntimeError(payload)
+            return list(payload)
+
+    def close(self) -> None:
+        with self.lock:
+            self._kill()
+
+
+_WORKER = _Worker()
+
+
+def extract_page_isolated(
+    image: Any, words: Sequence[Word], rect: Sequence[float], models_dir: str
+) -> list[dict[str, Any]]:
+    """extract_page in the recycled child process (in-process when ISOLATE
+    is False, as the tests run it)."""
+    if not ISOLATE:
+        return extract_page(image, words, rect, Sessions.get(models_dir))
+    return _WORKER.run(image, words, rect, models_dir)

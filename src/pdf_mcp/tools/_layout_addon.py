@@ -109,11 +109,10 @@ def layout_tables_for_pages(
                     r.y1 - r.y0,
                 )
             )
-            tables = layout_tables.extract_page(
-                image,
-                words,
-                (0.0, 0.0, w, h),
-                layout_tables.Sessions.get(str(detail)),
+            # In a recycled child process: in-process onnxruntime memory
+            # grows without bound over many pages.
+            tables = layout_tables.extract_page_isolated(
+                image, words, (0.0, 0.0, w, h), str(detail)
             )
         except Exception as exc:  # noqa: BLE001 - the add-on is optional
             out[n] = _entry(

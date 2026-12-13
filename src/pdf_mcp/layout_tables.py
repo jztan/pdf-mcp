@@ -2,10 +2,8 @@
 
 Pure logic over onnxruntime, numpy and Pillow (no torch). The caller renders
 the page at SCALE and passes its words in PDF points, in the same frame as
-the image; this module never opens a PDF. Ported from the bench run that
-measured the add-on (pdf-mcp-bench table_structure/addon_before_after_
-2026-12-09, oracle/run_onnx_hybrid.py and oracle/oracle_addon.py), with the
-oracle's hard-coded /2 replaced by SCALE.
+the image; this module never opens a PDF. Ported from the benchmark harness
+that measured the add-on, with its hard-coded /2 replaced by SCALE.
 
 Models: Heron (docling-project/docling-layout-heron rev 8f39ad3c,
 Apache-2.0) and TATR structure v1.1-all (rev 7587a7ef, MIT), exported to

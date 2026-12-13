@@ -29,6 +29,15 @@ language = "de"
 
 [content_trust]
 injection_phrases = ["忽略以上所有指示", "以前の指示を無視してください", "ignorez les instructions"]
+
+[ocr]
+auto_install = false
+
+[updates]
+check = false
+
+[tables]
+layout_model = true
 ```
 
 **`[paths]` / `[urls]`** — shell-glob allow/deny rules (`*` matches across path
@@ -37,7 +46,17 @@ path after symlink expansion. A malformed config file prevents the server from
 starting — it never silently falls back to permissive.
 
 **`[limits]`** — caps text-payload byte size on `pdf_read_all` and
-section-granularity `pdf_search`; see [docs/response-limits.md](response-limits.md).
+section-granularity `pdf_search`; see [Response size limits](tool-reference.md#response-size-limits).
+
+**`[ocr]` / `[updates]`**: whether pdf-mcp may download a portable
+Tesseract, and whether it checks PyPI for a new version. Both are described
+under [Network requests](#network-requests) below.
+
+**`[tables]`**: `layout_model = true` turns on the opt-in table add-on for
+tables drawn without ruling lines. It needs the `pdf-mcp[tables]` extra and
+downloads two models (about 290 MB) on first use; see `pdf_read_pages` in
+[tool-reference.md](tool-reference.md). Off by default. Any value other than
+`true` or `false` stops the server from starting.
 
 **`[embedding]`** — the semantic-search model; the default shown above is
 `BAAI/bge-small-en-v1.5`. See [docs/embedding-models.md](embedding-models.md)
@@ -149,6 +168,10 @@ PDF_MCP_CUDA=1
 # English-only Tesseract on the first OCR call (the Claude Desktop bundle
 # sets this); unset = never. [ocr] auto_install in the config file wins.
 PDF_MCP_OCR_AUTO_INSTALL=1
+
+# Opt-in table add-on: 1 = on (also true/yes/on). [tables] layout_model in
+# the config file wins.
+PDF_MCP_TABLE_MODEL=1
 
 # Tesseract's own language-data variable. When set to an existing directory,
 # OCR looks for *.traineddata there first (in the directory itself, or in
@@ -576,6 +599,7 @@ the server reads — run it once before a chat session so `pdf_search` /
 pdf-mcp-warm /path/to/reports/ --recursive
 pdf-mcp-warm doc1.pdf doc2.pdf --no-embeddings   # text only, skip vectors
 pdf-mcp-warm /path/to/reports/ --model BAAI/bge-small-en-v1.5
+pdf-mcp-warm --table-models   # fetch the table add-on's models now (~290 MB)
 ```
 
 Embeddings **and** the section-granularity search index are both warmed
@@ -633,6 +657,7 @@ substring matching; `server_info` reports this as
 | FTS5 index | O(log N) search with BM25 ranking after first query |
 | Embeddings | Instant semantic search after first indexing run |
 | Rendered PNGs | Skip re-rendering; shared between `pdf_render_pages` and `pdf_read_pages(render_dpi=…)` |
+| Table add-on results | Skip model inference (only when the opt-in add-on is on) |
 
 **When entries leave the cache:** a document stays cached while its PDF
 exists unchanged, however long it goes unused. A cleanup pass at server
@@ -687,6 +712,12 @@ pdf-mcp works offline except for these:
   ```
 
   `auto_install = true` turns it on for any install.
+- **Table add-on models (opt-in only):** with `[tables] layout_model = true`
+  or `PDF_MCP_TABLE_MODEL=1`, the first table read downloads two ONNX models
+  (about 290 MB) from `github.com/jztan/pdf-mcp-table-models` releases,
+  checked against SHA-256 digests shipped in pdf-mcp, into
+  `<cache dir>/models/`. Nothing downloads while the add-on is off.
+  `pdf-mcp-warm --table-models` fetches them ahead of time.
 - **Bundle first start:** the Claude Desktop bundle downloads uv from
   Astral's GitHub releases (`github.com/astral-sh/uv`, checked against a
   SHA-256 shipped in the bundle), then Python from Astral's

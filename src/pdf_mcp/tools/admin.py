@@ -7,6 +7,7 @@ from typing import Any
 from .. import __version__
 from .. import corpus
 from .. import corpus_ocr
+from .. import model_store
 from .. import portable_tesseract
 from .. import updates
 from ..extractor import find_tesseract
@@ -128,6 +129,15 @@ def _live_features() -> dict[str, Any]:
     source = _ocr_source()
     features["extraction"]["ocr"]["available"] = source != "none"
     features["extraction"]["ocr"]["source"] = source
+    features["extraction"]["table_addon"] = {
+        **model_store.status(_core.TABLE_ADDON),
+        "description": (
+            "Opt-in layout-model tables for pdf_read_pages and pdf_search "
+            "table context (tables without ruling lines). Turn on with "
+            "[tables] layout_model = true or PDF_MCP_TABLE_MODEL=1, plus "
+            "the pdf-mcp[tables] extra."
+        ),
+    }
     return features
 
 
@@ -146,8 +156,8 @@ def _ocr_source() -> str:
     description=(
         "Report which optional features are installed and what "
         "configuration is active on this pdf-mcp server. Call this first "
-        "when about to use semantic search, OCR, or column-aware "
-        "extraction — if the feature isn't available, downstream calls "
+        "when about to use semantic search, OCR, the table add-on, or "
+        "column-aware extraction: if the feature isn't available, downstream calls "
         "will either fall back silently (column-aware → positional sort) "
         "or fail (semantic mode → error). Also reports `documents`: the "
         "roots this server can open, which is how to find what is "
@@ -157,8 +167,9 @@ def _ocr_source() -> str:
         "list, document roots, and active config values. Cheap to call "
         "(no I/O beyond reading process state and stat-ing the configured "
         "roots). Results are stable for the server's lifetime, except that "
-        "a root appears once its directory exists on disk and OCR shows as "
-        "available once Tesseract is installed."
+        "a root appears once its directory exists on disk, OCR shows as "
+        "available once Tesseract is installed, and the table add-on's "
+        "status follows its model download."
     )
 )
 def server_info() -> dict[str, Any]:
@@ -176,7 +187,10 @@ def server_info() -> dict[str, Any]:
             extraction: {column_aware, ocr} — each {available, description};
                 ocr also has source: "system", "portable", "on_first_use"
                 (a bundle install that downloads Tesseract on the first OCR
-                call) or "none",
+                call) or "none"; table_addon: {enabled, status, model_id,
+                description, reason?}, status one of off, missing_extra,
+                not_downloaded, downloading, downloaded, failed (re-checked
+                per call; never downloads or hashes),
             search: {modes_available, default_mode, embedding_model?}
                 (embedding_model present only when semantic search is
                  available),

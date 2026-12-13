@@ -1090,7 +1090,7 @@ Calls that open a PDF take turns on the PDF engine, because it is not safe to us
 
 ### `server_info`
 
-Reports which optional features are installed and which configuration values are active on the server. Setup-time discovery, distinct from `pdf_cache_stats`, which reports runtime *cache* state; this reports what the server *can do*. Call it before feature-dependent calls (semantic search, OCR, column-aware extraction) so you can branch on availability rather than discovering a silent fallback (column-aware → positional sort) or an error (semantic mode → `error`) downstream. Named without the `pdf_` prefix because it operates on the server, not on a PDF. Results are stable for the server's lifetime, except `features.extraction.ocr.available` (re-checked on every call, so Tesseract installed mid-session shows up) and `update` (refreshed daily in the background).
+Reports which optional features are installed and which configuration values are active on the server. Setup-time discovery, distinct from `pdf_cache_stats`, which reports runtime *cache* state; this reports what the server *can do*. Call it before feature-dependent calls (semantic search, OCR, column-aware extraction) so you can branch on availability rather than discovering a silent fallback (column-aware → positional sort) or an error (semantic mode → `error`) downstream. Named without the `pdf_` prefix because it operates on the server, not on a PDF. Results are stable for the server's lifetime, except `features.extraction.ocr.available` (re-checked on every call, so Tesseract installed mid-session shows up), `features.extraction.table_addon.status` (re-checked on every call, so a finished model download shows up) and `update` (refreshed daily in the background).
 
 **Parameters:** None.
 
@@ -1101,6 +1101,7 @@ Reports which optional features are installed and which configuration values are
   - `extraction.column_aware` — `{available, description}`. `available` is always `true`: column detection is built in and no longer depends on an optional package, so it cannot drift from what extraction does.
   - `extraction.vertical_aware` — `{available, description}`. `available` is always `true`: vertical-script (tategaki / 直排) reading-order reconstruction is built in and needs no extra.
   - `extraction.ocr`: `{available, source, description}`. `source` is `system` (a Tesseract you installed), `portable` (pdf-mcp's downloaded Tesseract), `on_first_use` (an install that will download it on the first OCR call) or `none`. `available` is re-checked per call: `true` when Tesseract is on `PATH` or in its standard install folder (`%ProgramFiles%\Tesseract-OCR` on Windows, `/opt/homebrew/bin` or `/usr/local/bin` on macOS). OCR runs in two places: opt-in in `pdf_read_pages(ocr=True)`, and in `pdf_corpus_warm`, which OCRs image-only pages between calls by default (`ocr="auto"`). Search never runs it, and the description says so.
+  - `extraction.table_addon`: `{enabled, status, model_id, description, reason?}`, re-checked per call. `enabled` says whether the opt-in table add-on is turned on (`[tables] layout_model` or `PDF_MCP_TABLE_MODEL=1`). `status` is `off`, `missing_extra` (install `pdf-mcp[tables]`), `not_downloaded` (the models download on the first call that needs them), `downloading`, `downloaded` (every model file is present; its SHA-256 is checked on first use) or `failed` (a download failed its check; not retried until the server restarts). `model_id` names the pinned model pair, the same value add-on tables carry as `table_model`. `reason` explains any status other than `off` and `downloaded`. The check never downloads or hashes anything.
   - `search.modes_available` (array) — always includes `"keyword"`; includes `"semantic"` and `"auto"` only when `fastembed` is installed and the configured embedding model is valid.
   - `search.default_mode` (string) — `"auto"`.
   - `search.embedding_model` (string, conditional) — present **only** when semantic search is available; omitted otherwise. Always the bare fastembed model name (e.g. `BAAI/bge-small-en-v1.5`), even under the remote (`openai`) backend: a verified remote endpoint shares the same vector-cache identity as local fastembed rather than a namespaced one, see `docs/configuration.md`.
@@ -1138,7 +1139,8 @@ server_info()
 #     "extraction": {
 #       "column_aware": {"available": true, "description": "Multi-column PDFs ..."},
 #       "vertical_aware": {"available": true, "description": "Vertical-script (tategaki / 直排) PDFs ..."},
-#       "ocr": {"available": true, "description": "Opt-in: ... only when pdf_read_pages is called with ocr=true. ..."}
+#       "ocr": {"available": true, "description": "Opt-in: ... only when pdf_read_pages is called with ocr=true. ..."},
+#       "table_addon": {"enabled": false, "status": "off", "model_id": "...", "description": "Opt-in layout-model tables ..."}
 #     },
 #     "search": {
 #       "modes_available": ["keyword", "semantic", "auto"],

@@ -101,6 +101,38 @@ def test_words_fill_cells_by_centre():
     assert t["bbox"] == [100.0, 200.0, 500.0, 350.0]
 
 
+def _line(y_px, cells):
+    """One text line centred at y_px: a word per non-empty column cell."""
+    out = []
+    for c, text in enumerate(cells):
+        if text:
+            x0, x1 = COLS[c][0] / 2, COLS[c][2] / 2
+            out.append(_word(x0 + 5, y_px / 2 - 4, x1 - 5, y_px / 2 + 4, text))
+    return out
+
+
+def test_dense_overlapping_rows_keep_every_line_once():
+    """TATR sometimes predicts rows at half the line pitch, each box one line
+    tall and overlapping its neighbours (Alphabet FY2025 10-K p49). Every
+    text line must land in exactly one row: no line dropped, none merged."""
+    lines = [
+        (410, ["", "2024", "2025"]),
+        (450, ["Accounts payable", "7,987", "12,200"]),
+        (490, ["Accrued compensation", "15,069", "17,546"]),
+        (530, ["Accrued expenses", "51,228", "55,557"]),
+        (570, ["Deferred revenue", "5,036", "6,578"]),
+        (610, ["Total current liabilities", "89,122", "102,745"]),
+    ]
+    words = [w for y, cells in lines for w in _line(y, cells)]
+    # Boxes 40 px tall every 20 px: half the line pitch, as on the real page.
+    rows = [(200.0, y, 1000.0, y + 40.0) for y in range(390, 611, 20)]
+    sess = StubSessions([TABLE], rows, COLS)
+    [t] = lt.extract_page(IMG, words, PAGE, sess)
+    assert t["header"] == ["", "2024", "2025"]
+    assert t["rows"] == [cells for _, cells in lines[1:]]
+    assert len(t["row_bboxes"]) == len(t["rows"])
+
+
 def test_year_row_header_fallback():
     cells = [
         ["As of", "", ""],
@@ -149,6 +181,11 @@ def test_row_bboxes_in_pdf_points():
         assert PAGE[0] <= x0 < x1 <= PAGE[2] and PAGE[1] <= y0 < y1 <= PAGE[3]
 
 
+def test_table_with_no_words_is_dropped():
+    """A detection holding no text (a chart or picture) is not a table."""
+    assert lt.extract_page(IMG, [], PAGE, StubSessions([TABLE], ROWS, COLS)) == []
+
+
 def test_scale_constant_used(monkeypatch):
     monkeypatch.setattr(lt, "SCALE", 3.0)
     img = Image.new("RGB", (1800, 2400), "white")
@@ -162,7 +199,7 @@ def test_scale_constant_used(monkeypatch):
 
     [t] = lt.extract_page(
         img,
-        [],
+        [_word(110, 205, 190, 215, "Net sales")],
         PAGE,
         S3(
             [TABLE],

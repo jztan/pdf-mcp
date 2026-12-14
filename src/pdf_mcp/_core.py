@@ -4,7 +4,7 @@ import logging
 import hashlib
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 import httpx
 from .backend.bytesopen import pdf_open_problem
 from fastmcp import FastMCP
@@ -239,6 +239,49 @@ _OCR_AUTO_INSTALL = portable_tesseract.enabled(pdf_config.ocr_auto_install)
 # Opt-in table add-on ([tables] layout_model, or PDF_MCP_TABLE_MODEL=1).
 model_store.configure(cache.cache_dir)
 TABLE_ADDON = model_store.enabled(pdf_config.table_layout_model)
+
+
+def resolve_inbox(env: Mapping[str, str], configured: str | None) -> Path:
+    """Drop folder for files from another machine (issue #111):
+    PDF_MCP_INBOX, else [paths] inbox, else ~/pdf-mcp-inbox; ~ expanded."""
+    raw = env.get("PDF_MCP_INBOX", "").strip() or configured or "~/pdf-mcp-inbox"
+    return Path(raw).expanduser().absolute()
+
+
+# Read at import so a malformed [paths] inbox aborts startup like every other
+# config error. main_http turns it off: an HTTP caller cannot copy a file
+# onto the server host.
+_INBOX = resolve_inbox(os.environ, pdf_config.inbox)
+_INBOX_ENABLED = True
+
+
+def drop_folder() -> str | None:
+    """The drop folder to advertise, or None. Never touches the disk.
+
+    None over HTTP, and when the [paths] rules would refuse a PDF inside it,
+    so the inbox never widens access. Checked per call: cheap string rules.
+    """
+    if not _INBOX_ENABLED:
+        return None
+    try:
+        pdf_config.check_path(str(_INBOX / "document.pdf"))
+    except ValueError:
+        return None
+    return str(_INBOX)
+
+
+def _warn_if_inbox_blocked() -> None:
+    """A configured inbox the [paths] rules refuse is never advertised: say so."""
+    if pdf_config.inbox is not None and drop_folder() is None and _INBOX_ENABLED:
+        logger.warning(
+            "[paths] inbox %s is refused by the [paths] rules in %s, so it is "
+            "not offered to remote callers",
+            _INBOX,
+            pdf_config.config_path,
+        )
+
+
+_warn_if_inbox_blocked()
 _BASE_INSTRUCTIONS: str = mcp.instructions or ""
 
 
@@ -432,10 +475,27 @@ def _resolve_source(
     if not resolved.exists():
         return None, {
             "error": f"PDF file not found: {source}",
-            "hint": "Check the path and that the file exists.",
+            "hint": _not_found_hint(),
         }
 
     return str(resolved), None
+
+
+def _not_found_hint() -> str:
+    """Name the drop folder, creating it on this first need (issue #111)."""
+    hint = "Check the path and that the file exists."
+    inbox = drop_folder()
+    if inbox is None:
+        return hint
+    try:
+        Path(inbox).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return hint
+    return (
+        f"{hint} If the file is on another machine (for example a chat upload "
+        f"in a cloud session), copy it to {inbox} on this machine under a "
+        "unique file name, then pass that path."
+    )
 
 
 def _clamp(value: int, minimum: int, maximum: int) -> int:

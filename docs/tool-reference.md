@@ -1116,6 +1116,7 @@ Reports which optional features are installed and which configuration values are
   - `roots` (array): existing directories, ready to pass straight to `pdf_corpus_overview` or `pdf_corpus_warm`. Derived from `allow_patterns` by reducing each glob to its literal directory prefix. Empty under `"unrestricted"`, which means *any path the server process can read*, not *no documents available*.
   - `allow_patterns` (array): the configured `[paths] allow` globs, verbatim.
   - `deny_patterns` (array): the configured `[paths] deny` globs, verbatim. Reported in both access modes, because deny applies unconditionally.
+  - `inbox` (string or null): a folder on this machine where a caller on another machine (a cloud session driving this server, say) can copy a PDF and then pass its path. Default `~/pdf-mcp-inbox`, set by `[paths] inbox` or `PDF_MCP_INBOX`. Use a unique file name: the cache keys on path and modification time, so a second `document.pdf` copied over the first with the same timestamp could be served the first file's text. `server_info` never creates the folder; the first "PDF file not found" error does, and its hint names the folder too. pdf-mcp never cleans it. `null` over the HTTP transport and when the `[paths]` rules would refuse a PDF inside it.
 - `storage` (object): what the SQLite build underneath the cache actually supports. `pdf-mcp` declares no minimum SQLite version — `requires-python` is the only floor — and both capabilities below degrade quietly rather than failing, so this is the only place they surface.
   - `sqlite_version` (string) — the SQLite library version Python is linked against, not the `pdf-mcp` version.
   - `journal_mode` (string) — `"wal"` normally. `"delete"` means the filesystem refused WAL, which some network mounts do; cache writes are then several times slower on Windows (about 57ms per page write against about 11ms under WAL). Correctness is unaffected.
@@ -1158,7 +1159,8 @@ server_info()
 #     "access_mode": "allowlist",
 #     "roots": ["/data/pdfs"],
 #     "allow_patterns": ["/data/pdfs/**"],
-#     "deny_patterns": []
+#     "deny_patterns": [],
+#     "inbox": null
 #   },
 #   "storage": {
 #     "sqlite_version": "3.51.0",

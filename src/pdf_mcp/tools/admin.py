@@ -208,7 +208,11 @@ def server_info() -> dict[str, Any]:
             documents available". allow_patterns / deny_patterns are the
             configured globs verbatim. Paths resolve on the server, so over
             the HTTP transport these are the server's files, not the
-            caller's.
+            caller's. inbox is a folder on this machine where a caller on
+            another machine (a cloud session, say) can copy a PDF, under a
+            unique file name, and then pass its path; null over HTTP and when
+            the [paths] rules refuse it. Reported, never created here: the
+            first not-found error creates it. pdf-mcp never cleans it.
         - storage: {sqlite_version, journal_mode, keyword_search_ranked}
             — what the SQLite build actually supports. pdf-mcp declares no
             minimum SQLite version, and two capabilities degrade quietly on
@@ -245,6 +249,7 @@ def server_info() -> dict[str, Any]:
             "roots": _document_roots(allow_patterns),
             "allow_patterns": list(allow_patterns),
             "deny_patterns": list(_core.pdf_config.path_deny_patterns),
+            "inbox": _core.drop_folder(),
         },
         "storage": {
             "sqlite_version": sqlite3.sqlite_version,

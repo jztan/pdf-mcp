@@ -133,6 +133,70 @@ def test_dense_overlapping_rows_keep_every_line_once():
     assert len(t["row_bboxes"]) == len(t["rows"])
 
 
+def _phrase(y_px, spans):
+    """Words of one header line at explicit x ranges (points)."""
+    return [_word(x0, y_px / 2 - 4, x1, y_px / 2 + 4, t) for x0, x1, t in spans]
+
+
+def test_spanning_header_phrase_names_every_column_it_covers():
+    """ "As of December 31," is centred over both value columns (Alphabet
+    FY2025 10-K p49); split word by word it read "As of / 2024" and
+    "December 31, / 2025"."""
+    words = (
+        _phrase(
+            430,
+            [
+                (364, 372, "As"),
+                (375, 383, "of"),
+                (386, 412, "December"),
+                (415, 425, "31,"),
+            ],
+        )
+        + _line(490, ["", "2024", "2025"])
+        + _line(550, ["Net sales", "1,234", "5,678"])
+        + _line(610, ["Cost", "10", "20"])
+    )
+    [t] = lt.extract_page(IMG, words, PAGE, StubSessions([TABLE], ROWS, COLS))
+    assert t["header"] == [
+        "",
+        "As of December 31, / 2024",
+        "As of December 31, / 2025",
+    ]
+    assert t["rows"] == [["Net sales", "1,234", "5,678"], ["Cost", "10", "20"]]
+
+
+def test_close_header_numbers_stay_in_their_own_columns():
+    words = _phrase(430, [(385, 398, "2024"), (401, 414, "2025")]) + _line(
+        550, ["Net sales", "1,234", "5,678"]
+    )
+    [t] = lt.extract_page(IMG, words, PAGE, StubSessions([TABLE], ROWS, COLS))
+    assert t["header"] == ["", "2024", "2025"]
+
+
+def test_header_value_with_a_sign_is_not_spread():
+    """A value printed in a header row ("32 %", JPMorgan FY2024 p106) is not
+    a label: "%" alone must not make it span."""
+    words = _phrase(430, [(385, 396, "32"), (402, 408, "%")]) + _line(
+        550, ["Net sales", "1,234", "5,678"]
+    )
+    [t] = lt.extract_page(IMG, words, PAGE, StubSessions([TABLE], ROWS, COLS))
+    assert t["header"] == ["", "32", "%"]
+
+
+def test_body_phrases_are_never_spread_across_columns():
+    words = _line(430, ["", "2024", "2025"]) + _phrase(
+        490,
+        [
+            (250, 290, "Total"),
+            (293, 298, "net"),
+            (301, 320, "1,234"),
+            (420, 440, "5,678"),
+        ],
+    )
+    [t] = lt.extract_page(IMG, words, PAGE, StubSessions([TABLE], ROWS, COLS))
+    assert t["rows"] == [["Total net", "1,234", "5,678"]]
+
+
 def test_year_row_header_fallback():
     cells = [
         ["As of", "", ""],

@@ -445,8 +445,10 @@ class PDFConfig:
         None when absent. Malformed values fail loudly.
         """
         value = self._data.get("paths", {}).get("inbox")
-        if value is None or (isinstance(value, str) and value.strip()):
-            return value
+        if value is None:
+            return None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
         raise ValueError(
             f"[paths] inbox must be a folder path string in {self._config_path}, "
             f"got {value!r}"

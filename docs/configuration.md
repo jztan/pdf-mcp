@@ -49,11 +49,13 @@ starting — it never silently falls back to permissive.
 **`[paths] inbox`**: the drop folder `server_info` names as
 `documents.inbox` for a caller on another machine (for example a cloud
 session driving pdf-mcp on yours), which copies a PDF there and passes its
-path. Default `~/pdf-mcp-inbox`; `PDF_MCP_INBOX` overrides both. The first
-"PDF file not found" error creates it, and pdf-mcp never cleans it. It is
-not offered when the `[paths]` rules would refuse a PDF inside it (a
-configured inbox that is refused logs a warning at startup) or over the HTTP
-transport. The check uses the name `document.pdf`, so an allow rule that
+path. Default `~/pdf-mcp-inbox`; `PDF_MCP_INBOX` overrides both. Give an
+absolute path (or one starting with `~`). The first "PDF file not found"
+error creates it, and pdf-mcp never cleans it. It is not offered when the
+path is relative, when something other than a folder already sits there,
+when the `[paths]` rules would refuse a PDF inside it, or over the HTTP
+transport. An inbox you set that is not offered logs a warning at startup
+naming the setting and the reason. The check uses the name `document.pdf`, so an allow rule that
 names individual files can disagree with it.
 
 **`[limits]`** — caps text-payload byte size on `pdf_read_all` and

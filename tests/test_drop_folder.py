@@ -109,7 +109,9 @@ def test_allowlist_refusing_inbox_gives_null_and_plain_hint(
 ):
     from pdf_mcp.server import server_info
 
-    _use_config(monkeypatch, tmp_path, f'[paths]\nallow = ["{tmp_path}/docs/**"]\n')
+    _use_config(
+        monkeypatch, tmp_path, f'[paths]\nallow = ["{tmp_path.as_posix()}/docs/**"]\n'
+    )
     assert server_info()["documents"]["inbox"] is None
     assert _missing(tmp_path)["hint"] == PLAIN_HINT
     assert not inbox.exists()
@@ -118,14 +120,16 @@ def test_allowlist_refusing_inbox_gives_null_and_plain_hint(
 def test_deny_covering_inbox_gives_null(inbox, tmp_path, monkeypatch):
     from pdf_mcp.server import server_info
 
-    _use_config(monkeypatch, tmp_path, f'[paths]\ndeny = ["{inbox}/**"]\n')
+    _use_config(monkeypatch, tmp_path, f'[paths]\ndeny = ["{inbox.as_posix()}/**"]\n')
     assert server_info()["documents"]["inbox"] is None
 
 
 def test_allowlist_permitting_inbox_advertises_it(inbox, tmp_path, monkeypatch):
     from pdf_mcp.server import server_info
 
-    _use_config(monkeypatch, tmp_path, f'[paths]\nallow = ["{tmp_path}/**"]\n')
+    _use_config(
+        monkeypatch, tmp_path, f'[paths]\nallow = ["{tmp_path.as_posix()}/**"]\n'
+    )
     assert server_info()["documents"]["inbox"] == str(inbox)
 
 
@@ -149,7 +153,8 @@ def test_blocked_configured_inbox_warns(inbox, tmp_path, monkeypatch, caplog):
     _use_config(
         monkeypatch,
         tmp_path,
-        f'[paths]\ninbox = "{inbox}"\nallow = ["{tmp_path}/docs/**"]\n',
+        f'[paths]\ninbox = "{inbox.as_posix()}"\n'
+        f'allow = ["{tmp_path.as_posix()}/docs/**"]\n',
     )
     with caplog.at_level("WARNING", logger="pdf_mcp._core"):
         _core._warn_if_inbox_blocked()
@@ -159,7 +164,9 @@ def test_blocked_configured_inbox_warns(inbox, tmp_path, monkeypatch, caplog):
 def test_default_inbox_blocked_does_not_warn(inbox, tmp_path, monkeypatch, caplog):
     from pdf_mcp import _core
 
-    _use_config(monkeypatch, tmp_path, f'[paths]\nallow = ["{tmp_path}/docs/**"]\n')
+    _use_config(
+        monkeypatch, tmp_path, f'[paths]\nallow = ["{tmp_path.as_posix()}/docs/**"]\n'
+    )
     with caplog.at_level("WARNING", logger="pdf_mcp._core"):
         _core._warn_if_inbox_blocked()
     assert caplog.text == ""

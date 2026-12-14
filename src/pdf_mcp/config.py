@@ -439,6 +439,20 @@ class PDFConfig:
         return tuple(str(p) for p in deny)
 
     @property
+    def inbox(self) -> str | None:
+        """``[paths] inbox``: the drop folder for files from another machine.
+
+        None when absent. Malformed values fail loudly.
+        """
+        value = self._data.get("paths", {}).get("inbox")
+        if value is None or (isinstance(value, str) and value.strip()):
+            return value
+        raise ValueError(
+            f"[paths] inbox must be a folder path string in {self._config_path}, "
+            f"got {value!r}"
+        )
+
+    @property
     def max_response_bytes(self) -> int:
         """
         Maximum UTF-8 byte size of the **text content** returned by

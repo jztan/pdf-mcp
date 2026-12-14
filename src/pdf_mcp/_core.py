@@ -4,7 +4,7 @@ import logging
 import hashlib
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 import httpx
 from .backend.bytesopen import pdf_open_problem
 from fastmcp import FastMCP
@@ -239,6 +239,20 @@ _OCR_AUTO_INSTALL = portable_tesseract.enabled(pdf_config.ocr_auto_install)
 # Opt-in table add-on ([tables] layout_model, or PDF_MCP_TABLE_MODEL=1).
 model_store.configure(cache.cache_dir)
 TABLE_ADDON = model_store.enabled(pdf_config.table_layout_model)
+
+
+def resolve_inbox(env: Mapping[str, str], configured: str | None) -> Path:
+    """Drop folder for files from another machine (issue #111):
+    PDF_MCP_INBOX, else [paths] inbox, else ~/pdf-mcp-inbox; ~ expanded."""
+    raw = env.get("PDF_MCP_INBOX", "").strip() or configured or "~/pdf-mcp-inbox"
+    return Path(raw).expanduser().absolute()
+
+
+# Read at import so a malformed [paths] inbox aborts startup like every other
+# config error. main_http turns it off: an HTTP caller cannot copy a file
+# onto the server host.
+_INBOX = resolve_inbox(os.environ, pdf_config.inbox)
+_INBOX_ENABLED = True
 _BASE_INSTRUCTIONS: str = mcp.instructions or ""
 
 

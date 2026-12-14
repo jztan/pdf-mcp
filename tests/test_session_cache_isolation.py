@@ -23,3 +23,8 @@ def test_url_downloads_are_not_under_the_users_real_cache():
     real = (Path.home() / ".cache" / "pdf-mcp").resolve()
     downloads = Path(_core.url_fetcher.cache_dir).resolve()
     assert real not in downloads.parents and downloads != real
+
+
+def test_inbox_is_not_in_the_users_real_home():
+    real = (Path.home() / "pdf-mcp-inbox").resolve()
+    assert Path(_core._INBOX).resolve() != real

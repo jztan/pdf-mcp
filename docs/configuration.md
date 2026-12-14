@@ -13,6 +13,7 @@ need:
 [paths]
 allow = ["~/Documents/**", "/data/pdfs/**"]
 deny  = ["~/.ssh/**", "~/.aws/**"]
+inbox = "~/pdf-mcp-inbox"   # drop folder for files from another machine
 
 [urls]
 allow = ["*.internal.example.com"]
@@ -44,6 +45,16 @@ layout_model = true
 separators); `deny` wins when both match. Path matching operates on the resolved
 path after symlink expansion. A malformed config file prevents the server from
 starting — it never silently falls back to permissive.
+
+**`[paths] inbox`**: the drop folder `server_info` names as
+`documents.inbox` for a caller on another machine (for example a cloud
+session driving pdf-mcp on yours), which copies a PDF there and passes its
+path. Default `~/pdf-mcp-inbox`; `PDF_MCP_INBOX` overrides both. The first
+"PDF file not found" error creates it, and pdf-mcp never cleans it. It is
+not offered when the `[paths]` rules would refuse a PDF inside it (a
+configured inbox that is refused logs a warning at startup) or over the HTTP
+transport. The check uses the name `document.pdf`, so an allow rule that
+names individual files can disagree with it.
 
 **`[limits]`** — caps text-payload byte size on `pdf_read_all` and
 section-granularity `pdf_search`; see [Response size limits](tool-reference.md#response-size-limits).
@@ -172,6 +183,10 @@ PDF_MCP_OCR_AUTO_INSTALL=1
 # Opt-in table add-on: 1 = on (also true/yes/on). [tables] layout_model in
 # the config file wins.
 PDF_MCP_TABLE_MODEL=1
+
+# Drop folder for files from another machine (stdio only). Overrides
+# [paths] inbox; unset = ~/pdf-mcp-inbox.
+PDF_MCP_INBOX=~/pdf-mcp-inbox
 
 # Tesseract's own language-data variable. When set to an existing directory,
 # OCR looks for *.traineddata there first (in the directory itself, or in

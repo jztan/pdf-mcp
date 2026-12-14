@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Added
 
+- **A drop folder for files from another machine.** When an agent elsewhere
+  (for example a cloud Claude session through a remote-devices connector)
+  drives pdf-mcp on your machine, a PDF uploaded to its chat now has
+  somewhere to go: `server_info` names a folder on this machine
+  (`documents.inbox`, default `~/pdf-mcp-inbox`, set with `[paths] inbox` or
+  `PDF_MCP_INBOX`), and the "PDF file not found" hint names it too. It never
+  widens access: it is off over HTTP and whenever your `[paths]` rules would
+  refuse it ([#111](https://github.com/jztan/pdf-mcp/issues/111)).
+
 - **Optional table add-on for tables without ruling lines.** Most tables in
   annual reports and 10-K filings have no ruling lines, and the built-in
   finder misses them. Install `pdf-mcp[tables]` and set

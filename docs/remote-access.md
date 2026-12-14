@@ -51,6 +51,14 @@ A connecting agent does not have to be told a path. `server_info` returns a `doc
 
 A value in `roots` can be passed straight to `pdf_corpus_overview` or `pdf_corpus_warm`. When `access_mode` is `unrestricted` (no `[paths]` allow list, which a remote deployment refuses to start without) `roots` is empty, and that means "any path the process can read", not "no documents".
 
+## A remote agent driving pdf-mcp on your machine
+
+This page is mostly about the HTTP transport. A different setup reaches the same wall: an agent somewhere else, for example a cloud Claude session using a remote-devices connector, drives the ordinary stdio pdf-mcp on your own machine. A PDF uploaded to that agent's chat exists only on the agent's side, so passing its name gets "PDF file not found".
+
+pdf-mcp tells such an agent where the file should go. `server_info` returns `documents.inbox`, a folder on this machine (default `~/pdf-mcp-inbox`, set with `[paths] inbox` or `PDF_MCP_INBOX`), and the not-found hint names the same folder. The agent copies the PDF there with whatever file tool its connector offers, under a unique file name, and passes that path. Approve the folder once in the connector, so the agent can write to it without reaching the rest of your home directory. The first not-found error creates the folder; pdf-mcp never cleans it.
+
+The field is `null` over the HTTP transport, where a caller cannot copy anything onto the server host, and whenever your `[paths]` rules would refuse a PDF inside it.
+
 ## Threat model versus stdio
 
 | | stdio | HTTP |

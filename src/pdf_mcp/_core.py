@@ -243,41 +243,70 @@ TABLE_ADDON = model_store.enabled(pdf_config.table_layout_model)
 
 def resolve_inbox(env: Mapping[str, str], configured: str | None) -> Path:
     """Drop folder for files from another machine (issue #111):
-    PDF_MCP_INBOX, else [paths] inbox, else ~/pdf-mcp-inbox; ~ expanded."""
+    PDF_MCP_INBOX, else [paths] inbox, else ~/pdf-mcp-inbox; ~ expanded.
+
+    A relative value stays relative: it would depend on the directory the
+    client happened to launch the server from, so drop_folder refuses it.
+    """
     raw = env.get("PDF_MCP_INBOX", "").strip() or configured or "~/pdf-mcp-inbox"
-    return Path(raw).expanduser().absolute()
+    return Path(raw).expanduser()
+
+
+def inbox_source(env: Mapping[str, str], configured: str | None) -> str | None:
+    """Which setting chose the inbox, for messages; None for the default."""
+    if env.get("PDF_MCP_INBOX", "").strip():
+        return "PDF_MCP_INBOX"
+    if configured:
+        return "[paths] inbox"
+    return None
 
 
 # Read at import so a malformed [paths] inbox aborts startup like every other
 # config error. main_http turns it off: an HTTP caller cannot copy a file
 # onto the server host.
 _INBOX = resolve_inbox(os.environ, pdf_config.inbox)
+_INBOX_SOURCE = inbox_source(os.environ, pdf_config.inbox)
 _INBOX_ENABLED = True
 
 
-def drop_folder() -> str | None:
-    """The drop folder to advertise, or None. Never touches the disk.
-
-    None over HTTP, and when the [paths] rules would refuse a PDF inside it,
-    so the inbox never widens access. Checked per call: cheap string rules.
-    """
-    if not _INBOX_ENABLED:
-        return None
+def _inbox_problem() -> str | None:
+    """Why the inbox cannot be offered, or None when it can. Creates nothing."""
+    if not _INBOX.is_absolute():
+        return "is not an absolute path"
     try:
+        if (_INBOX.is_symlink() or _INBOX.exists()) and not _INBOX.is_dir():
+            return "is not a folder"
         pdf_config.check_path(str(_INBOX / "document.pdf"))
     except ValueError:
+        return f"is refused by the [paths] rules in {pdf_config.config_path}"
+    except (OSError, RuntimeError):  # RuntimeError: symlink loop on 3.11/3.12
+        return "cannot be resolved"
+    return None
+
+
+def drop_folder() -> str | None:
+    """The drop folder to advertise, or None. Never creates anything.
+
+    None over HTTP, and whenever _inbox_problem() finds one: a relative path,
+    something other than a folder already there, or [paths] rules that would
+    refuse a PDF inside it, so the inbox never widens access.
+    """
+    if not _INBOX_ENABLED or _inbox_problem() is not None:
         return None
     return str(_INBOX)
 
 
 def _warn_if_inbox_blocked() -> None:
-    """A configured inbox the [paths] rules refuse is never advertised: say so."""
-    if pdf_config.inbox is not None and drop_folder() is None and _INBOX_ENABLED:
+    """An inbox someone set but that cannot be offered: say which and why."""
+    if _INBOX_SOURCE is None or not _INBOX_ENABLED:
+        return
+    problem = _inbox_problem()
+    if problem is not None:
         logger.warning(
-            "[paths] inbox %s is refused by the [paths] rules in %s, so it is "
-            "not offered to remote callers",
+            "%s %s %s, so it is not offered to remote callers",
+            _INBOX_SOURCE,
             _INBOX,
-            pdf_config.config_path,
+            problem,
         )
 
 

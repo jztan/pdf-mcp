@@ -62,6 +62,7 @@ def inbox(tmp_path, monkeypatch):
     folder = tmp_path / "in box é"  # spaces and non-ASCII, as in real homes
     monkeypatch.setattr(_core, "_INBOX", folder)
     monkeypatch.setattr(_core, "_INBOX_ENABLED", True)
+    monkeypatch.setattr(_core, "_INBOX_SOURCE", None)  # the default inbox
     monkeypatch.setattr(_core, "pdf_config", _config(tmp_path, ""))
     return folder
 
@@ -156,9 +157,11 @@ def test_blocked_configured_inbox_warns(inbox, tmp_path, monkeypatch, caplog):
         f'[paths]\ninbox = "{inbox.as_posix()}"\n'
         f'allow = ["{tmp_path.as_posix()}/docs/**"]\n',
     )
+    monkeypatch.setattr(_core, "_INBOX_SOURCE", "[paths] inbox")
     with caplog.at_level("WARNING", logger="pdf_mcp._core"):
         _core._warn_if_inbox_blocked()
     assert str(inbox) in caplog.text
+    assert "[paths] inbox" in caplog.text
 
 
 def test_default_inbox_blocked_does_not_warn(inbox, tmp_path, monkeypatch, caplog):
@@ -184,3 +187,111 @@ def test_main_http_turns_inbox_off_even_with_allow_any_path(inbox, monkeypatch):
     server.main_http()
     assert _core.drop_folder() is None
     assert server.server_info()["documents"]["inbox"] is None
+
+
+# ---- follow-ups: leaks, odd inbox values, warning source -------------------
+
+
+def test_main_http_without_a_fixture(monkeypatch):
+    """Runs main_http the way test_server.py does, with no inbox fixture."""
+    from pdf_mcp import server
+
+    monkeypatch.setenv("PDF_MCP_AUTH_TOKEN", "s3cret")
+    monkeypatch.setenv("PDF_MCP_ALLOW_ANY_PATH", "1")
+    monkeypatch.setattr(server.mcp, "run", lambda **kw: None)
+    monkeypatch.setattr(server.mcp, "auth", None, raising=False)
+    server.main_http()
+
+
+def test_inbox_switch_does_not_leak_out_of_a_main_http_test():
+    """Must run right after the test above: main_http turned the inbox off
+    for that test only."""
+    from pdf_mcp import _core
+
+    assert _core._INBOX_ENABLED is True
+
+
+def test_inbox_that_is_a_file_is_not_advertised(inbox):
+    from pdf_mcp.server import server_info
+
+    inbox.write_text("not a folder", encoding="utf-8")
+    assert server_info()["documents"]["inbox"] is None
+
+
+def test_relative_inbox_is_not_advertised(inbox, tmp_path, monkeypatch):
+    from pdf_mcp import _core
+    from pdf_mcp.server import server_info
+
+    monkeypatch.setattr(_core, "_INBOX", resolve_inbox({"PDF_MCP_INBOX": "drop"}, None))
+    assert server_info()["documents"]["inbox"] is None
+    assert _missing(tmp_path)["hint"] == PLAIN_HINT
+
+
+def test_resolve_inbox_keeps_a_relative_value_relative():
+    assert resolve_inbox({"PDF_MCP_INBOX": "drop"}, None) == Path("drop")
+
+
+def test_path_check_runtime_error_means_no_inbox(inbox, tmp_path, monkeypatch):
+    """A symlink loop raises RuntimeError from Path.resolve on 3.11/3.12."""
+    from pdf_mcp import _core
+    from pdf_mcp.server import server_info
+
+    real_check = _core.pdf_config.check_path
+
+    def loop(path):
+        if path.startswith(str(inbox)):
+            raise RuntimeError(f"Symlink loop from {path!r}")
+        real_check(path)
+
+    monkeypatch.setattr(_core.pdf_config, "check_path", loop)
+    assert server_info()["documents"]["inbox"] is None
+    assert _missing(tmp_path)["hint"] == PLAIN_HINT
+
+
+def test_symlink_loop_inbox_is_not_advertised(inbox, tmp_path):
+    from pdf_mcp.server import server_info
+
+    try:
+        inbox.symlink_to(inbox)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert server_info()["documents"]["inbox"] is None
+    assert _missing(tmp_path)["hint"] == PLAIN_HINT
+
+
+def test_config_inbox_is_stripped(tmp_path):
+    assert _config(tmp_path, '[paths]\ninbox = "  ~/drop  "\n').inbox == "~/drop"
+
+
+def test_blocked_env_inbox_warns_and_names_the_env_var(
+    inbox, tmp_path, monkeypatch, caplog
+):
+    from pdf_mcp import _core
+
+    _use_config(
+        monkeypatch, tmp_path, f'[paths]\nallow = ["{tmp_path.as_posix()}/docs/**"]\n'
+    )
+    monkeypatch.setattr(_core, "_INBOX_SOURCE", "PDF_MCP_INBOX")
+    with caplog.at_level("WARNING", logger="pdf_mcp._core"):
+        _core._warn_if_inbox_blocked()
+    assert "PDF_MCP_INBOX" in caplog.text
+    assert "[paths] inbox" not in caplog.text
+    assert str(inbox) in caplog.text
+
+
+def test_relative_configured_inbox_warns(inbox, monkeypatch, caplog):
+    from pdf_mcp import _core
+
+    monkeypatch.setattr(_core, "_INBOX", Path("drop"))
+    monkeypatch.setattr(_core, "_INBOX_SOURCE", "PDF_MCP_INBOX")
+    with caplog.at_level("WARNING", logger="pdf_mcp._core"):
+        _core._warn_if_inbox_blocked()
+    assert "absolute" in caplog.text
+
+
+def test_inbox_source():
+    from pdf_mcp._core import inbox_source
+
+    assert inbox_source({"PDF_MCP_INBOX": "/x"}, "/y") == "PDF_MCP_INBOX"
+    assert inbox_source({"PDF_MCP_INBOX": " "}, "/y") == "[paths] inbox"
+    assert inbox_source({}, None) is None

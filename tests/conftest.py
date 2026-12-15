@@ -76,6 +76,13 @@ _FSYNC_DISABLED = True
 
 
 @pytest.fixture(autouse=True)
+def _inbox_switch_restored(monkeypatch):
+    """main_http() turns the drop folder off for the process; keep that
+    inside the test that called it."""
+    monkeypatch.setattr(_core, "_INBOX_ENABLED", _core._INBOX_ENABLED)
+
+
+@pytest.fixture(autouse=True)
 def _warm_in_process(monkeypatch):
     """Warm in-process by default, and leave no pool job behind.
 

@@ -510,9 +510,90 @@ def _resolve_source(
     return str(resolved), None
 
 
+_GLOB_METACHARACTERS = ("*", "?", "[")
+
+
+def document_roots(patterns: tuple[str, ...]) -> list[str]:
+    """
+    Reduce [paths] allow globs to directories a caller can pass through.
+
+    A glob is not an argument: `pdf_corpus_overview("/data/pdfs/**")`
+    resolves nothing, so reporting the raw patterns alone would leave the
+    caller to parse them. For each pattern, keep the longest leading run of
+    segments that contains no glob metacharacter, and resolve that to a
+    directory:
+
+    - it is a directory (`/data/pdfs/**` -> `/data/pdfs`, and
+      `~/Documents/*.pdf` -> `~/Documents`, since the globbed segment ends
+      the literal run): report it;
+    - it is an existing FILE (an exact-file allow rule): report its parent,
+      so the caller still learns where to look;
+    - it does not exist: drop it.
+
+    The parent fallback is deliberately limited to the file case. Applying it
+    to a missing path would turn `/data/pdfs/gone/**` into `/data/pdfs`,
+    advertising a root wider than the rule that produced it. Under-reporting
+    is safe here (the caller can still pass any path it already knows, and
+    check_path remains the authority); over-reporting points an agent at
+    files the allow list will refuse.
+
+    Dropping stale entries makes the result a floor rather than a mirror of
+    the config, which is why server_info reports allow_patterns alongside it.
+    """
+    roots: set[str] = set()
+    for pattern in patterns:
+        expanded = Path(pattern).expanduser()
+        literal_parts: list[str] = []
+        for part in expanded.parts:
+            if any(meta in part for meta in _GLOB_METACHARACTERS):
+                break
+            literal_parts.append(part)
+        if not literal_parts:
+            continue
+        candidate = Path(*literal_parts)
+        try:
+            if candidate.is_dir():
+                roots.add(str(candidate.resolve()))
+            elif candidate.is_file() and candidate.parent.is_dir():
+                roots.add(str(candidate.parent.resolve()))
+        except OSError:
+            # Unreadable or malformed path: treat as absent, same as a stale
+            # entry. Introspection must never raise.
+            continue
+    return sorted(roots)
+
+
+#: Folders named in the HTTP not-found hint; server_info lists them all.
+_HINT_MAX_ROOTS = 5
+
+
+def _http_not_found_hint() -> str:
+    """Paths resolve on the server, so say which ones exist there."""
+    roots = document_roots(pdf_config.path_allow_patterns)
+    url = "or an https:// URL the server can fetch"
+    if not roots:
+        return (
+            "Paths resolve on the server, not on your machine: pass a path "
+            f"that exists on the server, {url}."
+        )
+    shown = ", ".join(roots[:_HINT_MAX_ROOTS])
+    if len(roots) > _HINT_MAX_ROOTS:
+        shown += f" and {len(roots) - _HINT_MAX_ROOTS} more (see server_info)"
+    return (
+        "Paths resolve on the server, not on your machine: pass a path under "
+        f"{shown}, {url}."
+    )
+
+
 def _not_found_hint() -> str:
-    """Name the drop folder, creating it on this first need (issue #111)."""
+    """Name the drop folder, creating it on this first need (issue #111).
+
+    Over HTTP there is no drop folder: the caller is on another machine and
+    cannot put a file here, so name what it can pass instead.
+    """
     hint = "Check the path and that the file exists."
+    if not _INBOX_ENABLED:
+        return f"{hint} {_http_not_found_hint()}"
     inbox = drop_folder()
     if inbox is None:
         return hint

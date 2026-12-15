@@ -51,6 +51,8 @@ A connecting agent does not have to be told a path. `server_info` returns a `doc
 
 A value in `roots` can be passed straight to `pdf_corpus_overview` or `pdf_corpus_warm`. When `access_mode` is `unrestricted` (no `[paths]` allow list, which a remote deployment refuses to start without) `roots` is empty, and that means "any path the process can read", not "no documents".
 
+An agent that guesses wrong learns the same thing from the error. Over HTTP a "PDF file not found" error carries a `hint` naming these roots (the first five) and the `https://` URL route.
+
 ## A remote agent driving pdf-mcp on your machine
 
 This page is mostly about the HTTP transport. A different setup reaches the same wall: an agent somewhere else, for example a cloud Claude session using a remote-devices connector, drives the ordinary stdio pdf-mcp on your own machine. A PDF uploaded to that agent's chat exists only on the agent's side, so passing its name gets "PDF file not found".

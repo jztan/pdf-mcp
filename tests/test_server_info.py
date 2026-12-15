@@ -13,7 +13,7 @@ from pdf_mcp import embedder, extractor
 from pdf_mcp.config import PDFConfig
 from pdf_mcp._core import _detect_features
 from pdf_mcp.server import server_info
-from pdf_mcp.tools.admin import _document_roots
+from pdf_mcp._core import document_roots as _document_roots
 
 
 def _string_leaves(obj, path=()):

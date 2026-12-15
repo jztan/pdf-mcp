@@ -2,7 +2,6 @@
 
 import copy
 import sqlite3
-from pathlib import Path
 from typing import Any
 from .. import __version__
 from .. import corpus
@@ -64,58 +63,6 @@ def pdf_cache_stats() -> dict[str, Any]:
 # ============================================================================
 # Tool: server_info - Setup-time server introspection
 # ============================================================================
-
-_GLOB_METACHARACTERS = ("*", "?", "[")
-
-
-def _document_roots(patterns: tuple[str, ...]) -> list[str]:
-    """
-    Reduce [paths] allow globs to directories a caller can pass through.
-
-    A glob is not an argument: `pdf_corpus_overview("/data/pdfs/**")`
-    resolves nothing, so reporting the raw patterns alone would leave the
-    caller to parse them. For each pattern, keep the longest leading run of
-    segments that contains no glob metacharacter, and resolve that to a
-    directory:
-
-    - it is a directory (`/data/pdfs/**` -> `/data/pdfs`, and
-      `~/Documents/*.pdf` -> `~/Documents`, since the globbed segment ends
-      the literal run): report it;
-    - it is an existing FILE (an exact-file allow rule): report its parent,
-      so the caller still learns where to look;
-    - it does not exist: drop it.
-
-    The parent fallback is deliberately limited to the file case. Applying it
-    to a missing path would turn `/data/pdfs/gone/**` into `/data/pdfs`,
-    advertising a root wider than the rule that produced it. Under-reporting
-    is safe here (the caller can still pass any path it already knows, and
-    check_path remains the authority); over-reporting points an agent at
-    files the allow list will refuse.
-
-    Dropping stale entries makes the result a floor rather than a mirror of
-    the config, which is why server_info reports allow_patterns alongside it.
-    """
-    roots: set[str] = set()
-    for pattern in patterns:
-        expanded = Path(pattern).expanduser()
-        literal_parts: list[str] = []
-        for part in expanded.parts:
-            if any(meta in part for meta in _GLOB_METACHARACTERS):
-                break
-            literal_parts.append(part)
-        if not literal_parts:
-            continue
-        candidate = Path(*literal_parts)
-        try:
-            if candidate.is_dir():
-                roots.add(str(candidate.resolve()))
-            elif candidate.is_file() and candidate.parent.is_dir():
-                roots.add(str(candidate.parent.resolve()))
-        except OSError:
-            # Unreadable or malformed path: treat as absent, same as a stale
-            # entry. Introspection must never raise.
-            continue
-    return sorted(roots)
 
 
 def _live_features() -> dict[str, Any]:
@@ -246,7 +193,7 @@ def server_info() -> dict[str, Any]:
         "features": _live_features(),
         "documents": {
             "access_mode": ("allowlist" if allow_patterns else "unrestricted"),
-            "roots": _document_roots(allow_patterns),
+            "roots": _core.document_roots(allow_patterns),
             "allow_patterns": list(allow_patterns),
             "deny_patterns": list(_core.pdf_config.path_deny_patterns),
             "inbox": _core.drop_folder(),

@@ -145,7 +145,38 @@ def test_http_transport_turns_inbox_off(inbox, tmp_path, monkeypatch):
 
     monkeypatch.setattr(_core, "_INBOX_ENABLED", False)
     assert server_info()["documents"]["inbox"] is None
-    assert _missing(tmp_path)["hint"] == PLAIN_HINT
+    hint = _missing(tmp_path)["hint"]
+    assert hint.startswith(PLAIN_HINT)
+    assert "Paths resolve on the server" in hint
+    assert "https:// URL" in hint
+    assert str(inbox) not in hint and not inbox.exists()
+
+
+def test_http_hint_names_the_allowed_folders(inbox, tmp_path, monkeypatch):
+    """Over HTTP the caller cannot see the server's disk: name where to look."""
+    from pdf_mcp import _core
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    _use_config(monkeypatch, tmp_path, f'[paths]\nallow = ["{docs.as_posix()}/**"]\n')
+    monkeypatch.setattr(_core, "_INBOX_ENABLED", False)
+    hint = _missing(tmp_path)["hint"]
+    assert f"pass a path under {docs.resolve()}," in hint
+    assert "https:// URL" in hint
+
+
+def test_http_hint_caps_the_folder_list(inbox, tmp_path, monkeypatch):
+    from pdf_mcp import _core
+
+    dirs = [tmp_path / f"d{i}" for i in range(7)]
+    for d in dirs:
+        d.mkdir()
+    allow = ", ".join(f'"{d.as_posix()}/**"' for d in dirs + [tmp_path / "docs"])
+    (tmp_path / "docs").mkdir()
+    _use_config(monkeypatch, tmp_path, f"[paths]\nallow = [{allow}]\n")
+    monkeypatch.setattr(_core, "_INBOX_ENABLED", False)
+    hint = _missing(tmp_path)["hint"]
+    assert "and 3 more (see server_info)" in hint
 
 
 def test_blocked_configured_inbox_warns(inbox, tmp_path, monkeypatch, caplog):

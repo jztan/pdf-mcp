@@ -1013,7 +1013,7 @@ estimated_tokens: 925</pre>
       <div class="cap-card">
         <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <h3 class="cap-head">Hybrid search, <b>any language</b></h3>
-        <p class="cap-desc">Keyword and semantic ranking fused with reciprocal rank fusion. Japanese, Chinese, and Korean get their own character-level index. <code>pdf_search</code></p>
+        <p class="cap-desc">Keyword and semantic ranking fused with reciprocal rank fusion. Chinese, Japanese, Korean, and Indic scripts get their own index, Arabic and Hebrew match with or without vowel marks, and German stemming is one setting away. <code>pdf_search</code></p>
       </div>
       <div class="cap-card">
         <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
@@ -1023,7 +1023,7 @@ estimated_tokens: 925</pre>
       <div class="cap-card">
         <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
         <h3 class="cap-head"><b>Tables</b> as rows, not soup</h3>
-        <p class="cap-desc">Structured rows with a per-table reliability flag; datasheet cells packed under a ruled header are split back into columns. <code>pdf_read_pages</code></p>
+        <p class="cap-desc">Structured rows with a per-table reliability flag; datasheet cells packed under a ruled header are split back into columns. An optional layout-model add-on finds the tables printed without ruling lines that annual reports are full of. <code>pdf_read_pages</code></p>
       </div>
       <div class="cap-card">
         <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M18 8l-5 5-3-3-4 4"/></svg>
@@ -1033,7 +1033,7 @@ estimated_tokens: 925</pre>
       <div class="cap-card">
         <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
         <h3 class="cap-head"><b>OCR</b> for scanned pages</h3>
-        <p class="cap-desc">Image-only pages go through Tesseract, parallelized across pages, in the language you ask for. <code>pdf_info</code> tells the agent which pages need it first.</p>
+        <p class="cap-desc">Image-only pages go through Tesseract, parallelized across pages, in the language you ask for. <code>pdf_info</code> tells the agent which pages need it first, and <code>pdf_corpus_warm</code> OCRs a folder&#8217;s scans in the background so they turn up in search.</p>
       </div>
       <div class="cap-card">
         <svg class="cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
@@ -1151,15 +1151,19 @@ estimated_tokens: 925</pre>
     </details>
     <details class="qa">
       <summary>Does my document leave my machine?</summary>
-      <p>Not through this server. It runs locally over STDIO and talks only to your MCP client. There is no hosted service and no telemetry. What your client then sends to its model provider is between you and that client, the same as for any tool it runs.</p>
+      <p>Not through this server. It runs locally over STDIO and talks only to your MCP client. There is no hosted service and no telemetry. The only requests it makes on its own are a daily version check on PyPI (Claude Desktop extension only) and one-time downloads of Tesseract or the optional table models, and none of them carries your documents. What your client then sends to its model provider is between you and that client, the same as for any tool it runs.</p>
     </details>
     <details class="qa">
       <summary>What about scanned PDFs and non-English documents?</summary>
-      <p><code>pdf_info</code> reports which pages have no text layer, and <code>pdf_read_pages</code> OCRs those pages with Tesseract in the language you specify. The Claude Desktop extension downloads an English Tesseract on the first scanned page; with a terminal install, install Tesseract yourself. Search works in any language; Japanese, Chinese, and Korean use a dedicated character-level index.</p>
+      <p><code>pdf_info</code> reports which pages have no text layer, and <code>pdf_read_pages</code> OCRs those pages with Tesseract in the language you specify. The Claude Desktop extension downloads an English Tesseract on the first scanned page; with a terminal install, install Tesseract yourself. For a folder, <code>pdf_corpus_warm</code> OCRs the scanned pages too. Search works in any language: Chinese, Japanese, Korean, and Indic scripts use a dedicated index, Arabic and Hebrew ignore vowel marks, and German stemming is one config line. The <a href="https://github.com/jztan/pdf-mcp/blob/master/docs/configuration.md#language-support">language support table</a> lists what each language gets.</p>
     </details>
     <details class="qa">
       <summary>Is semantic search a separate service?</summary>
-      <p>No. Embeddings run locally with fastembed (<code>BAAI/bge-small-en-v1.5</code> by default, configurable), on CPU out of the box or on an NVIDIA GPU with the optional CUDA build of onnxruntime, about 25x faster when warming a large corpus. The first search on a document embeds its pages once and caches them; later searches reuse the cache. Setup is in the <a href="https://github.com/jztan/pdf-mcp/blob/master/docs/configuration.md#gpu-embedding-nvidia-cuda">configuration guide</a>.</p>
+      <p>No. Embeddings run locally with fastembed (<code>BAAI/bge-small-en-v1.5</code> by default, configurable), on CPU out of the box or on an NVIDIA GPU with the optional CUDA build of onnxruntime, about 25x faster when warming a large corpus. The first search on a document embeds its pages once and caches them; later searches reuse the cache. If you would rather run the model elsewhere, pdf-mcp can call a self-hosted embedding endpoint serving the same model; that is also how an Apple Silicon Mac embeds on its GPU, about 2.7x faster than the CPU path. Setup is in the <a href="https://github.com/jztan/pdf-mcp/blob/master/docs/configuration.md#gpu-embedding-nvidia-cuda">configuration guide</a>.</p>
+    </details>
+    <details class="qa">
+      <summary>Can a remote or cloud agent use it?</summary>
+      <p>Yes. <code>pdf-mcp-http</code> serves the same tools over HTTP for clients that cannot start a local process, such as claude.ai custom connectors, and a Docker image ships with everything installed. It needs an auth token and a paths allow list, and refuses to start without them. When an agent on another machine drives pdf-mcp on yours, <code>server_info</code> names a drop folder where it can put a PDF uploaded to its chat. Read the <a href="https://github.com/jztan/pdf-mcp/blob/master/docs/remote-access.md">remote access guide</a> before exposing it.</p>
     </details>
     <details class="qa">
       <summary>Which AI clients does it work with?</summary>
@@ -1252,6 +1256,8 @@ estimated_tokens: 925</pre>
 
   let pageTexts = [];
   let pageRects = [];
+  let pageSpans = [];
+  let docOutline = [];
   let docTokensTotal = 0;
   let pdfInfo = null, pdfSearch = null, pdfReadPages = null;
   // Per-page coverage arrays drive the coverage viz. They are deliberately
@@ -1409,6 +1415,150 @@ estimated_tokens: 925</pre>
       if (o.items && outlineHasNonBlankTitle(o.items)) return true;
     }
     return false;
+  }
+
+  // Page text plus where each text item sits, so a search hit can carry the
+  // server's bbox / page_rect / clip. `text` is the same string the demo has
+  // always built (items joined by one space, whitespace collapsed, trimmed);
+  // each span indexes into it. Boxes are PDF points, top-left origin, in the
+  // frame of `page_rect` (the unrotated page box), like the server's.
+  function pageTextWithBoxes(tc, view) {
+    const top = view[1] + view[3];
+    let text = "";
+    const spans = [];
+    for (const it of tc.items) {
+      let s = (it.str || "").replace(/\s+/g, " ");
+      if (text && !text.endsWith(" ")) text += " ";
+      if (!text || text.endsWith(" ")) s = s.replace(/^ /, "");
+      const start = text.length;
+      text += s;
+      if (s.trim() && it.transform) {
+        const x = it.transform[4], y = it.transform[5];
+        const h = it.height || Math.hypot(it.transform[2], it.transform[3]);
+        spans.push({ start, end: text.length, str: s,
+          box: [x, top - y - h, x + (it.width || 0), top - y] });
+      }
+    }
+    return { text: text.replace(/ $/, ""), spans };
+  }
+
+  const r1 = (v) => Math.round(v * 10) / 10;
+  const r3 = (v) => Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000;
+
+  // bbox / page_rect / clip for the text in [cs, ce), or null. The server
+  // boxes the paragraph block that matched; the demo boxes the excerpt.
+  function hitGeometry(spans, pageRect, cs, ce) {
+    let b = null;
+    for (const sp of spans || []) {
+      if (sp.end <= cs || sp.start >= ce) continue;
+      b = b ? [Math.min(b[0], sp.box[0]), Math.min(b[1], sp.box[1]),
+               Math.max(b[2], sp.box[2]), Math.max(b[3], sp.box[3])] : sp.box.slice();
+    }
+    if (!b || !pageRect) return null;
+    const [px0, py0, px1, py1] = pageRect;
+    const w = px1 - px0, h = py1 - py0;
+    const clip = w > 0 && h > 0
+      ? [r3((b[0] - px0) / w), r3((b[1] - py0) / h), r3((b[2] - px0) / w), r3((b[3] - py0) / h)]
+      : [0.0, 0.0, 1.0, 1.0];
+    return { bbox: b.map(r1), page_rect: pageRect, clip };
+  }
+
+  // The PDF outline as [level, title, page] rows, page 1-indexed or -1 when
+  // the entry has no resolvable destination (the server's get_toc shape).
+  async function outlineRows(pdf, items, level = 1, out = []) {
+    for (const o of items || []) {
+      let page = -1;
+      try {
+        let dest = o.dest;
+        if (typeof dest === "string") dest = await pdf.getDestination(dest);
+        if (Array.isArray(dest) && dest.length) {
+          page = typeof dest[0] === "number" ? dest[0] + 1 : (await pdf.getPageIndex(dest[0])) + 1;
+        }
+      } catch (e) {}
+      out.push([level, o.title || "", page]);
+      if (o.items && o.items.length) await outlineRows(pdf, o.items, level + 1, out);
+    }
+    return out;
+  }
+
+  // Port of hit_context.py: the outline titles enclosing a hit, root to
+  // leaf, at most 3, else null. Text items stand in for the server's blocks.
+  const OPEN_TAIL_PAGES = 2, WHOLE_DOC_SHARE = 0.9, MAX_PATH_LEVELS = 3,
+        TITLE_MAX_CHARS = 100, TITLE_KEY_CHARS = 40;
+  function buildOutline(rows, pageCount) {
+    const rs = rows
+      .filter((r) => String(r[1]).trim() && r[2] >= 1 && r[2] <= pageCount)
+      .map((r) => [r[0], String(r[1]).split(/\s+/).filter(Boolean).join(" "), r[2]]);
+    return rs.map(([level, title, start], i) => {
+      const nxt = rs.slice(i + 1).find((r) => r[0] <= level);
+      if (!nxt) {
+        const end = Math.min(pageCount, start + OPEN_TAIL_PAGES);
+        return { level, title, start, end, reach: end };
+      }
+      return { level, title, start, end: Math.max(start, nxt[2] - 1), reach: Math.max(start, nxt[2]) };
+    });
+  }
+  const normTitle = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, " ").split(/\s+/).filter(Boolean).join(" ");
+  function clipTitle(t) {
+    if (t.length <= TITLE_MAX_CHARS) return t;
+    const cut = t.slice(0, TITLE_MAX_CHARS);
+    const sp = cut.lastIndexOf(" ");
+    return (sp > 0 ? cut.slice(0, sp) : cut) + "...";
+  }
+  // PDF.js splits a heading into several items ("3.2.2" and its title), so
+  // match on lines, reading ahead two lines as a block would.
+  function headingTop(title, spans) {
+    const key = normTitle(title).slice(0, TITLE_KEY_CHARS);
+    if (!key) return null;
+    const sorted = (spans || []).slice().sort((a, b) => (a.box[3] - b.box[3]) || (a.box[0] - b.box[0]));
+    const lines = [];
+    for (const sp of sorted) {
+      const last = lines[lines.length - 1];
+      if (last && Math.abs(last.base - sp.box[3]) < 2) { last.text += " " + sp.str; last.top = Math.min(last.top, sp.box[1]); }
+      else lines.push({ base: sp.box[3], top: sp.box[1], text: sp.str });
+    }
+    for (let i = 0; i < lines.length; i++) {
+      const near = lines.slice(i, i + 3).map((l) => l.text).join(" ");
+      if (normTitle(near).startsWith(key)) return lines[i].top;
+    }
+    return null;
+  }
+  function sectionPath(outline, pageCount, page, hitTop, spans) {
+    let carried = {}, onPage = {};
+    const startsHere = {};
+    for (const e of outline) {
+      if (e.end - e.start + 1 >= WHOLE_DOC_SHARE * pageCount) continue;
+      if (e.start < page && page <= e.reach) carried[e.level] = e.title;
+      else if (e.start === page) {
+        let top = headingTop(e.title, spans);
+        if (top === null) top = -Infinity;
+        else if (hitTop !== null && top > hitTop + 1.0) continue;
+        if (!(e.level in onPage) || top >= onPage[e.level][0]) onPage[e.level] = [top, e.title];
+        startsHere[e.level] = (startsHere[e.level] || 0) + 1;
+      }
+    }
+    const levels = (o) => Object.keys(o).map(Number).sort((a, b) => a - b);
+    const keep = (o, f) => Object.fromEntries(Object.entries(o).filter(([l]) => f(Number(l))));
+    if (hitTop === null) {
+      const amb = levels(startsHere).filter((l) => startsHere[l] > 1);
+      if (amb.length) {
+        const cut = Math.min(...amb);
+        carried = keep(carried, (l) => l < cut);
+        onPage = keep(onPage, (l) => l < cut);
+      }
+    }
+    let floor = -Infinity;
+    for (const l of levels(onPage)) {
+      if (onPage[l][0] < floor) { onPage = keep(onPage, (k) => k < l); break; }
+      floor = onPage[l][0];
+    }
+    const onLevels = levels(onPage);
+    if (onLevels.length) {
+      carried = keep(carried, (l) => l < onLevels[0]);
+      for (const l of onLevels) carried[l] = onPage[l][1];
+    }
+    const path = levels(carried).map((l) => clipTitle(carried[l]));
+    return path.length ? path.slice(-MAX_PATH_LEVELS) : null;
   }
 
   // Actual rendered column count of a grid (robust to CSS/breakpoint changes).
@@ -1616,11 +1766,14 @@ estimated_tokens: 925</pre>
         const docShownAt = performance.now();
         row.state.textContent = "extracting…"; row.state.className = "warm-state active";
         try {
-          const pageTexts = [];
+          const pageTexts = [], pageSpans = [], pageRects = [];
           for (let p = 1; p <= pages; p++) {
             const page = await doc.getPage(p);
             const tc = await page.getTextContent();
-            pageTexts.push(tc.items.map((i) => i.str).join(" "));
+            const { text, spans } = pageTextWithBoxes(tc, page.view);
+            pageTexts.push(text);
+            pageSpans.push(spans);
+            pageRects.push(page.view.map((v) => Math.round(v * 10) / 10));
             row.bar.style.width = `${Math.round((p / pages) * 100)}%`;
             row.state.textContent = `extracting p.${p}`;
             // Presentation pacing: spread each doc's bar over its minimum
@@ -1635,7 +1788,8 @@ estimated_tokens: 925</pre>
           const outline = await doc.getOutline().catch(() => null);
           const chars = pageTexts.reduce((a, t) => a + t.length, 0);
           corpusState.docs.push({
-            path: file.name, file, pages, pageTexts, sizeBytes: file.size,
+            path: file.name, file, pages, pageTexts, pageSpans, pageRects, sizeBytes: file.size,
+            outline: buildOutline(await outlineRows(doc, outline), pages),
             // Cleaned metadata title, else filename stem. The server tries the
             // text at the top of page 1 between the two; the demo does not.
             title: cleanTitle(meta && meta.info && meta.info.Title) || file.name.replace(/\.[^.]+$/, ""),
@@ -1992,14 +2146,14 @@ estimated_tokens: 925</pre>
 
     const co = document.getElementById("corpusCallout");
     co.style.display = "";
-    co.innerHTML = "<span><b>Keyword arm shown here.</b> The installed server also runs a semantic arm (on by default in v2) and fuses both with RRF. <code>images</code>, <code>tables</code>, and <code>hidden_text</code> remain server-side and are stubbed in this demo.</span>";
+    co.innerHTML = "<span><b>Keyword arm shown here.</b> The installed server also runs a semantic arm (on by default) and fuses both with RRF. <code>images</code>, <code>tables</code>, and <code>hidden_text</code> remain server-side and are stubbed in this demo.</span>";
   }
 
   function corpusSearch(query) {
     if (!query.trim() || !corpusState) return;
     const rankLists = [], docMatchCounts = {}, payload = new Map();
     for (const d of corpusState.docs) {
-      const { matches, pageCounts } = searchPages(d.pageTexts, query, CORPUS_TOP_K, 200);
+      const { matches, pageCounts } = searchPages(d.pageTexts, query, CORPUS_TOP_K, 200, d.pageSpans, d.pageRects);
       if (!matches.length) continue;
       // Server's FTS5-less fallback: re-rank best-first by per-page
       // token occurrences, then page ascending.
@@ -2023,7 +2177,8 @@ estimated_tokens: 925</pre>
     const matches = fused.map(([path, page]) => {
       const m = payload.get(path + "\n" + page);
       const doc = corpusState.docs.find((d) => d.path === path);
-      return {
+      // Same key order as the server's corpus hit.
+      const hit = {
         path,
         // Mirrors the server: cleaned metadata title, else filename stem.
         doc_title: doc.title || path.split("/").pop().replace(/\.[^.]+$/, ""),
@@ -2031,9 +2186,13 @@ estimated_tokens: 925</pre>
         excerpt: m.excerpt,
         score: 0.0,
         position: 0,
-        source: "extracted",
         hidden_text: false,
+        source: "extracted",
       };
+      if (m.bbox) Object.assign(hit, { bbox: m.bbox, page_rect: m.page_rect, clip: m.clip });
+      const sp = sectionPath(doc.outline, doc.pages, page, m.bbox ? m.bbox[1] : null, doc.pageSpans[page - 1]);
+      if (sp) hit.section_path = sp;
+      return hit;
     });
     track("corpus_search_performed");
     renderCorpusResults(matches, query, docMatchCounts);
@@ -2089,6 +2248,8 @@ estimated_tokens: 925</pre>
     loaderText.textContent = `Extracting ${pdf.numPages} pages...`;
     pageTexts = [];
     pageRects = [];
+    pageSpans = [];
+    docOutline = [];
     const textCharsPerPage = [];
     const rasterImagesPerPage = [];
     const PAINT_IMG = pdfjs.OPS?.paintImageXObject ?? 85;
@@ -2098,8 +2259,9 @@ estimated_tokens: 925</pre>
     for (let i = 0; i < pdf.numPages; i++) {
       const page = await pdf.getPage(i + 1);
       const tc = await page.getTextContent();
-      const text = tc.items.map(it => it.str).join(" ").replace(/\s+/g, " ").trim();
+      const { text, spans } = pageTextWithBoxes(tc, page.view);
       pageTexts.push(text);
+      pageSpans.push(spans);
       // Unrotated page box in PDF points, rounded to 1dp — mirrors the
       // server's per-page `page_rect` field (pdf-mcp 1.20+).
       pageRects.push(page.view.map(v => Math.round(v * 10) / 10));
@@ -2131,6 +2293,13 @@ estimated_tokens: 925</pre>
 
     const meta = await pdf.getMetadata();
     const info = meta.info || {};
+    const tocRows = await outlineRows(pdf, await pdf.getOutline().catch(() => null));
+    docOutline = buildOutline(tocRows, pdf.numPages);
+    const TOC_INLINE_LIMIT = 50;
+    const tocFields = { toc_entry_count: tocRows.length };
+    if (tocRows.length <= TOC_INLINE_LIMIT)
+      tocFields.toc = tocRows.map(([level, title, page]) => ({ level, title, page }));
+    else tocFields.toc_truncated = true;
 
     const ocrCandidates = [];
     let pagesWithText = 0, pagesImageOnly = 0, pagesEmpty = 0, pagesWithRaster = 0, totalTextChars = 0;
@@ -2153,17 +2322,21 @@ estimated_tokens: 925</pre>
 
     pdfInfo = {
       page_count: pdf.numPages,
+      // The server passes metadata through as written: "" when absent,
+      // dates as raw PDF strings (D:YYYYMMDDHHmmSS...).
       metadata: {
-        title: info.Title || null,
-        author: info.Author || null,
-        subject: info.Subject || null,
-        creator: info.Creator || null,
-        producer: info.Producer || null,
-        creation_date: parsePdfDate(info.CreationDate),
-        modification_date: parsePdfDate(info.ModDate)
+        title: info.Title || "",
+        author: info.Author || "",
+        subject: info.Subject || "",
+        keywords: info.Keywords || "",
+        creator: info.Creator || "",
+        producer: info.Producer || "",
+        creation_date: info.CreationDate || "",
+        modification_date: info.ModDate || "",
+        format: info.PDFFormatVersion ? `PDF ${info.PDFFormatVersion}` : "",
+        encryption: null
       },
-      toc_entry_count: 0,
-      toc: [],
+      ...tocFields,
       text_coverage: {
         summary: {
           pages_with_text: pagesWithText,
@@ -2489,7 +2662,7 @@ estimated_tokens: 925</pre>
   $("searchBtn").addEventListener("click", () => { const q = $("searchInput").value.trim(); if (q) doSearch(q); });
   $("searchInput").addEventListener("keydown", e => { if (e.key === "Enter") $("searchBtn").click(); });
 
-  function searchPages(texts, query, maxResults, contextChars) {
+  function searchPages(texts, query, maxResults, contextChars, spans, rects) {
     const matches = [], pageCounts = {};
     // Mirror the server's keyword path (pdf-mcp 1.12.1+): tokenise on
     // whitespace, require every token on the page (implicit AND), and
@@ -2530,7 +2703,12 @@ estimated_tokens: 925</pre>
         // hidden_text is a server-side signal (invisible render mode,
         // white-on-white, off-page…) the browser can't compute — stubbed
         // false here, like images/tables.
-        matches.push({ page: idx + 1, excerpt, position: pos, score: 0.0, source: "extracted", hidden_text: false });
+        // Same key order as the server's hit.
+        const hit = { page: idx + 1, excerpt, score: 0.0, position: pos, source: "extracted" };
+        const geo = spans && rects ? hitGeometry(spans[idx], rects[idx], cs, ce) : null;
+        if (geo) Object.assign(hit, geo);
+        hit.hidden_text = false;
+        matches.push(hit);
       }
     });
 
@@ -2538,7 +2716,12 @@ estimated_tokens: 925</pre>
   }
 
   function doSearch(query) {
-    const { matches, pageCounts } = searchPages(pageTexts, query, 10, 200);
+    const { matches, pageCounts } = searchPages(pageTexts, query, 10, 200, pageSpans, pageRects);
+    // Outline section enclosing each hit, absent when there is none.
+    for (const m of matches) {
+      const sp = sectionPath(docOutline, pageTexts.length, m.page, m.bbox ? m.bbox[1] : null, pageSpans[m.page - 1]);
+      if (sp) m.section_path = sp;
+    }
 
     // pdf-mcp 1.12.1+: total_matches equals len(matches) in every mode.
     const totalMatches = matches.length;
@@ -2677,7 +2860,8 @@ estimated_tokens: 925</pre>
         images: [], image_count: 0,
         tables: [], table_count: 0,
         page_rect: pageRects[p - 1],
-        source: "extracted",
+        // The server adds `source` only for a page that is not plain
+        // extracted text (OCR); the demo never OCRs, so it is absent.
         hidden_text: false
       };
     });
@@ -2713,7 +2897,7 @@ estimated_tokens: 925</pre>
       <div class="page-result">
         <div class="page-result-head">
           <span class="page-result-label">page: ${p.page}</span>
-          <span class="page-result-meta">chars: ${p.chars} · source: ${p.source}</span>
+          <span class="page-result-meta">chars: ${p.chars}</span>
         </div>
         <pre class="page-result-text">${escapeHtml(p.text) || '<em style="color:var(--text-tertiary)">(no extractable text)</em>'}</pre>
         <div class="empty-fields">
@@ -2780,7 +2964,7 @@ estimated_tokens: 925</pre>
     workflow.classList.add("hidden");
     uploadSection.classList.remove("hidden");
     fileInput.value = ""; urlInput.value = "";
-    pageTexts = []; pageRects = []; pdfInfo = null;
+    pageTexts = []; pageRects = []; pageSpans = []; docOutline = []; pdfInfo = null;
     resetSteps();
     window.scrollTo({ top: 0, behavior: "smooth" });
   });
@@ -2825,13 +3009,6 @@ estimated_tokens: 925</pre>
     track("copy_link");
   });
 
-  function parsePdfDate(raw) {
-    if (!raw) return null;
-    const m = /D:(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(raw);
-    if (!m) return raw;
-    const [, y, mo, d, h, mi, s] = m;
-    return `${y}-${mo}-${d}T${h}:${mi}:${s}Z`;
-  }
   // Detect CJK by codepoint ratio over extracted text. The in-browser pdf.js
   // path joins text items with spaces in raw order, which scrambles vertical
   // (tategaki) and unspaced CJK reading order — the server fixes this; the demo

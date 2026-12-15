@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PDF_MCP_INBOX`), and the "PDF file not found" hint names it too. It never
   widens access: it is off over HTTP and whenever your `[paths]` rules would
   refuse it ([#111](https://github.com/jztan/pdf-mcp/issues/111)).
+  Over `pdf-mcp-http` the same error says paths resolve on the server and
+  names the folders it can read, plus the `https://` URL route
+  ([#112](https://github.com/jztan/pdf-mcp/issues/112)).
 
 - **Optional table add-on for tables without ruling lines.** Most tables in
   annual reports and 10-K filings have no ruling lines, and the built-in

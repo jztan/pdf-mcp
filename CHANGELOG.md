@@ -25,9 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   finder misses them. Install `pdf-mcp[tables]` and set
   `[tables] layout_model = true` (or `PDF_MCP_TABLE_MODEL=1`), and
   `pdf_read_pages` adds the tables two small layout models find, each with
-  its rows and resolved column headers. Every printed line of a table lands
-  in exactly one row, so a value never shows up under another row's label.
-  `pdf_search` table context uses them too. The models (about 290 MB) download on first use and are checked
+  its rows and resolved column headers. On born-digital pages every printed
+  line of a table lands in exactly one row, so a value never shows up under
+  another row's label. On a scan, a slightly tilted line can come back as
+  two partial rows. `pdf_search` table context uses them too. The models (about 290 MB) download on first use and are checked
   against pinned SHA-256 digests; `pdf-mcp-warm --table-models` fetches them
   ahead of time. `server_info` reports whether the add-on is on and whether
   its models are downloaded (`features.extraction.table_addon`). Off by

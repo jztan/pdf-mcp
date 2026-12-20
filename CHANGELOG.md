@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.10.0] - 2026-12-20
+### Added
+
+- **A drop folder for files from another machine.** When an agent elsewhere
+  (for example a cloud Claude session through a remote-devices connector)
+  drives pdf-mcp on your machine, a PDF uploaded to its chat now has
+  somewhere to go: `server_info` names a folder on this machine
+  (`documents.inbox`, default `~/pdf-mcp-inbox`, set with `[paths] inbox` or
+  `PDF_MCP_INBOX`), and the "PDF file not found" hint names it too. It never
+  widens access: it is off over HTTP and whenever your `[paths]` rules would
+  refuse it ([#111](https://github.com/jztan/pdf-mcp/issues/111)).
+  Over `pdf-mcp-http` the same error says paths resolve on the server and
+  names the folders it can read, plus the `https://` URL route
+  ([#112](https://github.com/jztan/pdf-mcp/issues/112)).
+
+- **Optional table add-on for tables without ruling lines.** Most tables in
+  annual reports and 10-K filings have no ruling lines, and the built-in
+  finder misses them. Install `pdf-mcp[tables]` and set
+  `[tables] layout_model = true` (or `PDF_MCP_TABLE_MODEL=1`), and
+  `pdf_read_pages` adds the tables two small layout models find, each with
+  its rows and resolved column headers. On born-digital pages every printed
+  line of a table lands in exactly one row, so a value never shows up under
+  another row's label. On a scan, a slightly tilted line can come back as
+  two partial rows. `pdf_search` table context uses them too. The models (about 290 MB) download on first use and are checked
+  against pinned SHA-256 digests; `pdf-mcp-warm --table-models` fetches them
+  ahead of time. `server_info` reports whether the add-on is on and whether
+  its models are downloaded (`features.extraction.table_addon`). Off by
+  default, and with it off nothing changes. See
+  THIRD_PARTY_NOTICES.md for the model licences (Apache-2.0 and MIT).
+
 ## [3.9.0] - 2026-12-12
 ### Fixed
 

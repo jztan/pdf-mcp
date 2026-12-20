@@ -24,6 +24,9 @@ from PIL import Image, ImageDraw
 # the tests start inherit it. Guarded by test_session_cache_isolation.py.
 _SESSION_CACHE_DIR = tempfile.mkdtemp(prefix="pdf-mcp-test-cache-")
 os.environ["PDF_MCP_CACHE_DIR"] = _SESSION_CACHE_DIR
+# Same for the drop folder (issue #111): a not-found error creates it, so
+# without this the suite would create ~/pdf-mcp-inbox in the real home.
+os.environ["PDF_MCP_INBOX"] = os.path.join(_SESSION_CACHE_DIR, "inbox")
 atexit.register(shutil.rmtree, _SESSION_CACHE_DIR, ignore_errors=True)
 
 from pdf_mcp.cache import PDFCache  # noqa: E402
@@ -70,6 +73,13 @@ def _no_fsync_in_tests():
 # The session fixture cannot simply be unpatched per-test (it is
 # scope="session"), so the wrapper reads this flag on every call instead.
 _FSYNC_DISABLED = True
+
+
+@pytest.fixture(autouse=True)
+def _inbox_switch_restored(monkeypatch):
+    """main_http() turns the drop folder off for the process; keep that
+    inside the test that called it."""
+    monkeypatch.setattr(_core, "_INBOX_ENABLED", _core._INBOX_ENABLED)
 
 
 @pytest.fixture(autouse=True)

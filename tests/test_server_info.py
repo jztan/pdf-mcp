@@ -13,7 +13,7 @@ from pdf_mcp import embedder, extractor
 from pdf_mcp.config import PDFConfig
 from pdf_mcp._core import _detect_features
 from pdf_mcp.server import server_info
-from pdf_mcp.tools.admin import _document_roots
+from pdf_mcp._core import document_roots as _document_roots
 
 
 def _string_leaves(obj, path=()):
@@ -421,3 +421,34 @@ def test_main_starts_check_only_when_on(monkeypatch):
     monkeypatch.setattr(_core, "_UPDATE_CHECK_ENABLED", True)
     server.main()
     assert started == [_core.cache.cache_dir]
+
+
+class TestTableAddonStatus:
+    def test_reported_under_extraction(self, monkeypatch):
+        from pdf_mcp import model_store
+
+        monkeypatch.setattr(_core, "TABLE_ADDON", False)
+        addon = server_info()["features"]["extraction"]["table_addon"]
+        assert addon["enabled"] is False
+        assert addon["status"] == "off"
+        assert addon["model_id"] == model_store.model_id()
+        assert addon["description"]
+
+    def test_enabled_reports_live_state(self, monkeypatch):
+        from pdf_mcp import model_store
+
+        monkeypatch.setattr(_core, "TABLE_ADDON", True)
+        monkeypatch.setattr(
+            model_store,
+            "status",
+            lambda enabled: {
+                "enabled": enabled,
+                "status": "downloading",
+                "model_id": "x",
+                "reason": "r",
+            },
+        )
+        addon = server_info()["features"]["extraction"]["table_addon"]
+        assert addon["enabled"] is True
+        assert addon["status"] == "downloading"
+        assert addon["reason"] == "r"

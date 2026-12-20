@@ -140,6 +140,26 @@ def _chunks(items: list[str], size: int) -> list[list[str]]:
     return [items[i : i + size] for i in range(0, len(items), size)]
 
 
+_POLL_SECONDS = 2.0
+
+
+def _fetch_table_models(cache_dir: Path) -> int:
+    """Block until the table add-on's models are downloaded and verified."""
+    from . import model_store
+
+    model_store.configure(cache_dir)
+    print("fetching the table models (~290 MB)...", flush=True)
+    while True:
+        state, detail = model_store.ensure()
+        if state == "ready":
+            print(f"table models ready: {detail}")
+            return 0
+        if state == "unavailable":
+            print(f"error: table models unavailable: {detail}", file=sys.stderr)
+            return 1
+        time.sleep(_POLL_SECONDS)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     ap = argparse.ArgumentParser(
         prog="pdf-mcp-warm",
@@ -151,7 +171,16 @@ def main(argv: "list[str] | None" = None) -> int:
             "timing out."
         ),
     )
-    ap.add_argument("paths", nargs="+", help="PDF files and/or directories")
+    ap.add_argument("paths", nargs="*", help="PDF files and/or directories")
+    ap.add_argument(
+        "--table-models",
+        action="store_true",
+        help=(
+            "download the opt-in table add-on's models (~290 MB, "
+            "[tables] layout_model) now, so the first tool call does not "
+            "have to; waits until they are verified"
+        ),
+    )
     ap.add_argument(
         "--recursive", action="store_true", help="recurse into subdirectories"
     )
@@ -212,6 +241,8 @@ def main(argv: "list[str] | None" = None) -> int:
         ),
     )
     args = ap.parse_args(argv)
+    if not args.paths and not args.table_models:
+        ap.error("give PDF paths to warm, or --table-models")
 
     # Config first: [fts] language is a startup-time cache setting (like
     # _core.py's), so PDFCache needs it at construction time -- otherwise
@@ -229,6 +260,11 @@ def main(argv: "list[str] | None" = None) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+    if args.table_models:
+        code = _fetch_table_models(cache.cache_dir)
+        if code or not args.paths:
+            return code
 
     if args.embeddings and args.model is None:
         # Wire up [embedding].backend = "openai" exactly as _core.py does

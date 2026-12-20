@@ -2,11 +2,11 @@
 
 import copy
 import sqlite3
-from pathlib import Path
 from typing import Any
 from .. import __version__
 from .. import corpus
 from .. import corpus_ocr
+from .. import model_store
 from .. import portable_tesseract
 from .. import updates
 from ..extractor import find_tesseract
@@ -64,58 +64,6 @@ def pdf_cache_stats() -> dict[str, Any]:
 # Tool: server_info - Setup-time server introspection
 # ============================================================================
 
-_GLOB_METACHARACTERS = ("*", "?", "[")
-
-
-def _document_roots(patterns: tuple[str, ...]) -> list[str]:
-    """
-    Reduce [paths] allow globs to directories a caller can pass through.
-
-    A glob is not an argument: `pdf_corpus_overview("/data/pdfs/**")`
-    resolves nothing, so reporting the raw patterns alone would leave the
-    caller to parse them. For each pattern, keep the longest leading run of
-    segments that contains no glob metacharacter, and resolve that to a
-    directory:
-
-    - it is a directory (`/data/pdfs/**` -> `/data/pdfs`, and
-      `~/Documents/*.pdf` -> `~/Documents`, since the globbed segment ends
-      the literal run): report it;
-    - it is an existing FILE (an exact-file allow rule): report its parent,
-      so the caller still learns where to look;
-    - it does not exist: drop it.
-
-    The parent fallback is deliberately limited to the file case. Applying it
-    to a missing path would turn `/data/pdfs/gone/**` into `/data/pdfs`,
-    advertising a root wider than the rule that produced it. Under-reporting
-    is safe here (the caller can still pass any path it already knows, and
-    check_path remains the authority); over-reporting points an agent at
-    files the allow list will refuse.
-
-    Dropping stale entries makes the result a floor rather than a mirror of
-    the config, which is why server_info reports allow_patterns alongside it.
-    """
-    roots: set[str] = set()
-    for pattern in patterns:
-        expanded = Path(pattern).expanduser()
-        literal_parts: list[str] = []
-        for part in expanded.parts:
-            if any(meta in part for meta in _GLOB_METACHARACTERS):
-                break
-            literal_parts.append(part)
-        if not literal_parts:
-            continue
-        candidate = Path(*literal_parts)
-        try:
-            if candidate.is_dir():
-                roots.add(str(candidate.resolve()))
-            elif candidate.is_file() and candidate.parent.is_dir():
-                roots.add(str(candidate.parent.resolve()))
-        except OSError:
-            # Unreadable or malformed path: treat as absent, same as a stale
-            # entry. Introspection must never raise.
-            continue
-    return sorted(roots)
-
 
 def _live_features() -> dict[str, Any]:
     """Startup feature probe with the OCR flag re-checked per call.
@@ -128,6 +76,15 @@ def _live_features() -> dict[str, Any]:
     source = _ocr_source()
     features["extraction"]["ocr"]["available"] = source != "none"
     features["extraction"]["ocr"]["source"] = source
+    features["extraction"]["table_addon"] = {
+        **model_store.status(_core.TABLE_ADDON),
+        "description": (
+            "Opt-in layout-model tables for pdf_read_pages and pdf_search "
+            "table context (tables without ruling lines). Turn on with "
+            "[tables] layout_model = true or PDF_MCP_TABLE_MODEL=1, plus "
+            "the pdf-mcp[tables] extra."
+        ),
+    }
     return features
 
 
@@ -146,8 +103,8 @@ def _ocr_source() -> str:
     description=(
         "Report which optional features are installed and what "
         "configuration is active on this pdf-mcp server. Call this first "
-        "when about to use semantic search, OCR, or column-aware "
-        "extraction — if the feature isn't available, downstream calls "
+        "when about to use semantic search, OCR, the table add-on, or "
+        "column-aware extraction: if the feature isn't available, downstream calls "
         "will either fall back silently (column-aware → positional sort) "
         "or fail (semantic mode → error). Also reports `documents`: the "
         "roots this server can open, which is how to find what is "
@@ -157,8 +114,9 @@ def _ocr_source() -> str:
         "list, document roots, and active config values. Cheap to call "
         "(no I/O beyond reading process state and stat-ing the configured "
         "roots). Results are stable for the server's lifetime, except that "
-        "a root appears once its directory exists on disk and OCR shows as "
-        "available once Tesseract is installed."
+        "a root appears once its directory exists on disk, OCR shows as "
+        "available once Tesseract is installed, and the table add-on's "
+        "status follows its model download."
     )
 )
 def server_info() -> dict[str, Any]:
@@ -176,7 +134,10 @@ def server_info() -> dict[str, Any]:
             extraction: {column_aware, ocr} — each {available, description};
                 ocr also has source: "system", "portable", "on_first_use"
                 (a bundle install that downloads Tesseract on the first OCR
-                call) or "none",
+                call) or "none"; table_addon: {enabled, status, model_id,
+                description, reason?}, status one of off, missing_extra,
+                not_downloaded, downloading, downloaded, failed (re-checked
+                per call; never downloads or hashes),
             search: {modes_available, default_mode, embedding_model?}
                 (embedding_model present only when semantic search is
                  available),
@@ -194,7 +155,11 @@ def server_info() -> dict[str, Any]:
             documents available". allow_patterns / deny_patterns are the
             configured globs verbatim. Paths resolve on the server, so over
             the HTTP transport these are the server's files, not the
-            caller's.
+            caller's. inbox is a folder on this machine where a caller on
+            another machine (a cloud session, say) can copy a PDF, under a
+            unique file name, and then pass its path; null over HTTP and when
+            the [paths] rules refuse it. Reported, never created here: the
+            first not-found error creates it. pdf-mcp never cleans it.
         - storage: {sqlite_version, journal_mode, keyword_search_ranked}
             — what the SQLite build actually supports. pdf-mcp declares no
             minimum SQLite version, and two capabilities degrade quietly on
@@ -228,9 +193,10 @@ def server_info() -> dict[str, Any]:
         "features": _live_features(),
         "documents": {
             "access_mode": ("allowlist" if allow_patterns else "unrestricted"),
-            "roots": _document_roots(allow_patterns),
+            "roots": _core.document_roots(allow_patterns),
             "allow_patterns": list(allow_patterns),
             "deny_patterns": list(_core.pdf_config.path_deny_patterns),
+            "inbox": _core.drop_folder(),
         },
         "storage": {
             "sqlite_version": sqlite3.sqlite_version,

@@ -165,6 +165,9 @@ def main_http() -> None:
             "that file, or set PDF_MCP_ALLOW_ANY_PATH=1 to override this "
             "deliberately."
         )
+    # The drop folder is for callers that can put a file on this machine;
+    # an HTTP caller cannot, whatever the allow list says (issue #111).
+    _core._INBOX_ENABLED = False
 
     from starlette.requests import Request
     from starlette.responses import JSONResponse

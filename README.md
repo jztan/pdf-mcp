@@ -127,7 +127,7 @@ folder, `pdf_corpus_overview` to triage, then `pdf_corpus_search`.
 | `pdf_corpus_warm` | Warm a folder of PDFs into the cache within a time budget; OCRs scanned pages between calls (`ocr`) |
 | `pdf_corpus_overview` | Per-document triage cards for a folder |
 | `pdf_corpus_search` | Search across a folder; hits carry document and page provenance |
-| `pdf_cache_stats` | Per-document cache breakdown and total size |
+| `pdf_cache_stats` | Cache-wide totals and size on disk |
 | `pdf_cache_clear` | Clear expired or all cache entries |
 | `server_info` | Which optional features and config are active |
 
@@ -208,6 +208,8 @@ for setup, client config, and token rotation.
 pdf-mcp works out of the box. To restrict which paths and URL hosts the
 server may touch, tune cache and worker settings, or add your own
 content-trust phrases, see **[docs/configuration.md](docs/configuration.md)**.
+
+**Optional table add-on:** `pip install "pdf-mcp[tables]"` and set `[tables] layout_model = true` to read tables drawn without ruling lines (most financial statements). See [docs/tool-reference.md](docs/tool-reference.md#pdf_read_pages).
 
 ## Roadmap
 

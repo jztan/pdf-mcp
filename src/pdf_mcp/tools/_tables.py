@@ -10,9 +10,18 @@ from ..extractor import (
     _columns_reliable,
     extract_tables_for_pages,
 )
+from .. import _core
+from ..merge_tables import merge as merge_tables
+from ._layout_addon import (
+    ADDON_SEARCH_PAGE_CAP,
+    layout_tables_for_pages,
+    table_model_field,
+)
 from ._render import _bbox_to_clip
 
 logger = logging.getLogger(__name__)
+
+_DIGIT = re.compile(r"\d")
 
 
 #: Words that give a number its column identity. Kept separate from the
@@ -312,6 +321,21 @@ def _attach_table_context(
                 tables_by_page[page_num] = extracted
                 cache.save_page_tables(local_path, page_num, extracted)
 
+    # Opt-in table add-on: candidate pages in hit-rank order, capped. A
+    # number in the excerpt also qualifies, because on an unruled page there
+    # are no native tables for the near-table route to find.
+    addon: dict[int, dict[str, Any]] = {}
+    if _core.TABLE_ADDON and doc is not None:
+        cand_ids = {id(m) for m in candidates}
+        addon_pages: list[int] = []
+        for m in placed:
+            if id(m) in cand_ids or _DIGIT.search(m.get("excerpt", "")):
+                if m["page"] - 1 not in addon_pages:
+                    addon_pages.append(m["page"] - 1)
+        addon = layout_tables_for_pages(
+            local_path, doc, addon_pages, cache, cap=ADDON_SEARCH_PAGE_CAP
+        )
+
     for m in placed:
         page_rect = None
         if doc is not None:
@@ -320,12 +344,40 @@ def _attach_table_context(
             except (IndexError, ValueError, RuntimeError):
                 page_rect = None
         page_tables = tables_by_page.get(m["page"] - 1, [])
-        near = any(_table_near_match(m["bbox"], t) for t in page_tables)
+        entry = addon.get(m["page"] - 1)
+        if entry is None:
+            near = any(_table_near_match(m["bbox"], t) for t in page_tables)
+            if not _excerpt_wants_table_context(m.get("excerpt", ""), near):
+                continue
+            ctx = _context_for_match(m, page_tables, page_rect)
+            if ctx is not None:
+                m["table_context"] = ctx
+            continue
+        if entry["status"] not in ("ran", "cached"):
+            m["table_model"] = table_model_field(entry)
+        merged = merge_tables(page_tables, entry["tables"])
+        native = [t for t in merged if t["source"] == "native"]
+        layout = [t for t in merged if t["source"] == "layout_model"]
+        near = any(_table_near_match(m["bbox"], t) for t in merged)
         if not _excerpt_wants_table_context(m.get("excerpt", ""), near):
             continue
-        ctx = _context_for_match(m, page_tables, page_rect)
-        if ctx is not None:
-            m["table_context"] = ctx
+        native_ctx = _context_for_match(m, native, page_rect)
+        # Header and row always come from one table; the add-on's header is
+        # already resolved, so _resolve_header must not rewrite it.
+        alts = [
+            {**ctx, "source": "layout_model", "group_id": t["group_id"]}
+            for t in layout
+            if (ctx := _context_for_match(m, [t], page_rect, resolve=False))
+        ]
+        if native_ctx is not None:
+            m["table_context"] = {**native_ctx, "source": "native"}
+            if alts:
+                m["table_context_alternates"] = alts
+        elif alts:
+            first, rest = alts[0], alts[1:]
+            m["table_context"] = first
+            if rest:
+                m["table_context_alternates"] = rest
     return matches
 
 
@@ -333,6 +385,7 @@ def _context_for_match(
     match: dict[str, Any],
     tables: list[dict[str, Any]],
     page_rect: list[float] | None = None,
+    resolve: bool = True,
 ) -> dict[str, Any] | None:
     """Header and every table row the match bbox covers.
 
@@ -354,7 +407,11 @@ def _context_for_match(
         rows = table.get("rows") or []
         if len(row_bboxes) != len(rows):
             continue
-        header, body = _resolve_header(table.get("header") or [], rows)
+        header, body = (
+            _resolve_header(table.get("header") or [], rows)
+            if resolve
+            else (table.get("header") or [], rows)
+        )
         offset = len(rows) - len(body)  # 1 when row 0 was promoted
         hits = _rows_overlapping(bbox, row_bboxes[offset:])
         if hits:
@@ -387,7 +444,11 @@ def _context_for_match(
         rows = table.get("rows") or []
         if not rows:
             continue
-        header, body = _resolve_header(table.get("header") or [], rows)
+        header, body = (
+            _resolve_header(table.get("header") or [], rows)
+            if resolve
+            else (table.get("header") or [], rows)
+        )
         if not body:
             continue
         near_ctx: dict[str, Any] = {

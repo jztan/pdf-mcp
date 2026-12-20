@@ -1939,7 +1939,7 @@ wheels = [
 
 [[package]]
 name = "pdf-mcp"
-version = "3.9.0"
+version = "3.10.0"
 source = { editable = "." }
 dependencies = [
     { name = "authlib" },
@@ -1991,6 +1991,12 @@ dev = [
 fast-ocr = [
     { name = "tesserocr" },
 ]
+tables = [
+    { name = "numpy" },
+    { name = "onnxruntime", version = "1.23.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.14' and platform_machine == 'x86_64' and sys_platform == 'darwin'" },
+    { name = "onnxruntime", version = "1.24.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14' or platform_machine != 'x86_64' or sys_platform != 'darwin'" },
+    { name = "pillow" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -2013,9 +2019,12 @@ requires-dist = [
     { name = "msgpack", marker = "extra == 'dev'", specifier = ">=1.2.3" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.8.0" },
     { name = "numpy", specifier = ">=1.24" },
+    { name = "numpy", marker = "extra == 'tables'" },
+    { name = "onnxruntime", marker = "extra == 'tables'" },
     { name = "packaging", specifier = ">=23.0" },
     { name = "pdfplumber", specifier = ">=0.11" },
     { name = "pillow", specifier = ">=13.0.0" },
+    { name = "pillow", marker = "extra == 'tables'" },
     { name = "pip", marker = "extra == 'dev'", specifier = ">=26.2.0" },
     { name = "pip-audit", marker = "extra == 'dev'", specifier = ">=2.7.0" },
     { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=3.5" },
@@ -2035,7 +2044,7 @@ requires-dist = [
     { name = "tesserocr", marker = "extra == 'fast-ocr'", specifier = ">=2.6" },
     { name = "virtualenv", marker = "extra == 'dev'", specifier = ">=21.14.9" },
 ]
-provides-extras = ["dev", "bedrock", "fast-ocr", "semantic", "cjk", "multicolumn"]
+provides-extras = ["dev", "bedrock", "tables", "fast-ocr", "semantic", "cjk", "multicolumn"]
 
 [[package]]
 name = "pdfminer-six"

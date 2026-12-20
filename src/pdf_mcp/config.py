@@ -369,6 +369,17 @@ class PDFConfig:
         )
 
     @property
+    def table_layout_model(self) -> bool | None:
+        """``[tables] layout_model``: None when absent. Malformed values fail loudly."""
+        value = self._data.get("tables", {}).get("layout_model")
+        if value is None or isinstance(value, bool):
+            return value
+        raise ValueError(
+            f"[tables] layout_model must be true or false in {self._config_path}, "
+            f"got {value!r}"
+        )
+
+    @property
     def update_check(self) -> bool | None:
         """``[updates] check``: None when absent. Malformed values fail loudly."""
         value = self._data.get("updates", {}).get("check")
@@ -426,6 +437,22 @@ class PDFConfig:
         if not isinstance(deny, list):
             return ()
         return tuple(str(p) for p in deny)
+
+    @property
+    def inbox(self) -> str | None:
+        """``[paths] inbox``: the drop folder for files from another machine.
+
+        None when absent. Malformed values fail loudly.
+        """
+        value = self._data.get("paths", {}).get("inbox")
+        if value is None:
+            return None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        raise ValueError(
+            f"[paths] inbox must be a folder path string in {self._config_path}, "
+            f"got {value!r}"
+        )
 
     @property
     def max_response_bytes(self) -> int:

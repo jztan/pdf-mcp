@@ -4,7 +4,7 @@ import logging
 import hashlib
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 import httpx
 from .backend.bytesopen import pdf_open_problem
 from fastmcp import FastMCP
@@ -12,7 +12,7 @@ from . import __version__
 from . import content_trust
 from . import corpus
 from .concurrency import yield_pdf_access
-from . import portable_tesseract
+from . import model_store, portable_tesseract
 from . import updates
 from .cache import PDFCache
 from .config import PDFConfig
@@ -236,6 +236,81 @@ _UPDATE_CHECK_ENABLED = updates.check_enabled(pdf_config.update_check)
 # Zero-install OCR (bundle installs, or [ocr] auto_install = true).
 portable_tesseract.configure(cache.cache_dir)
 _OCR_AUTO_INSTALL = portable_tesseract.enabled(pdf_config.ocr_auto_install)
+# Opt-in table add-on ([tables] layout_model, or PDF_MCP_TABLE_MODEL=1).
+model_store.configure(cache.cache_dir)
+TABLE_ADDON = model_store.enabled(pdf_config.table_layout_model)
+
+
+def resolve_inbox(env: Mapping[str, str], configured: str | None) -> Path:
+    """Drop folder for files from another machine (issue #111):
+    PDF_MCP_INBOX, else [paths] inbox, else ~/pdf-mcp-inbox; ~ expanded.
+
+    A relative value stays relative: it would depend on the directory the
+    client happened to launch the server from, so drop_folder refuses it.
+    """
+    raw = env.get("PDF_MCP_INBOX", "").strip() or configured or "~/pdf-mcp-inbox"
+    return Path(raw).expanduser()
+
+
+def inbox_source(env: Mapping[str, str], configured: str | None) -> str | None:
+    """Which setting chose the inbox, for messages; None for the default."""
+    if env.get("PDF_MCP_INBOX", "").strip():
+        return "PDF_MCP_INBOX"
+    if configured:
+        return "[paths] inbox"
+    return None
+
+
+# Read at import so a malformed [paths] inbox aborts startup like every other
+# config error. main_http turns it off: an HTTP caller cannot copy a file
+# onto the server host.
+_INBOX = resolve_inbox(os.environ, pdf_config.inbox)
+_INBOX_SOURCE = inbox_source(os.environ, pdf_config.inbox)
+_INBOX_ENABLED = True
+
+
+def _inbox_problem() -> str | None:
+    """Why the inbox cannot be offered, or None when it can. Creates nothing."""
+    if not _INBOX.is_absolute():
+        return "is not an absolute path"
+    try:
+        if (_INBOX.is_symlink() or _INBOX.exists()) and not _INBOX.is_dir():
+            return "is not a folder"
+        pdf_config.check_path(str(_INBOX / "document.pdf"))
+    except ValueError:
+        return f"is refused by the [paths] rules in {pdf_config.config_path}"
+    except (OSError, RuntimeError):  # RuntimeError: symlink loop on 3.11/3.12
+        return "cannot be resolved"
+    return None
+
+
+def drop_folder() -> str | None:
+    """The drop folder to advertise, or None. Never creates anything.
+
+    None over HTTP, and whenever _inbox_problem() finds one: a relative path,
+    something other than a folder already there, or [paths] rules that would
+    refuse a PDF inside it, so the inbox never widens access.
+    """
+    if not _INBOX_ENABLED or _inbox_problem() is not None:
+        return None
+    return str(_INBOX)
+
+
+def _warn_if_inbox_blocked() -> None:
+    """An inbox someone set but that cannot be offered: say which and why."""
+    if _INBOX_SOURCE is None or not _INBOX_ENABLED:
+        return
+    problem = _inbox_problem()
+    if problem is not None:
+        logger.warning(
+            "%s %s %s, so it is not offered to remote callers",
+            _INBOX_SOURCE,
+            _INBOX,
+            problem,
+        )
+
+
+_warn_if_inbox_blocked()
 _BASE_INSTRUCTIONS: str = mcp.instructions or ""
 
 
@@ -429,10 +504,108 @@ def _resolve_source(
     if not resolved.exists():
         return None, {
             "error": f"PDF file not found: {source}",
-            "hint": "Check the path and that the file exists.",
+            "hint": _not_found_hint(),
         }
 
     return str(resolved), None
+
+
+_GLOB_METACHARACTERS = ("*", "?", "[")
+
+
+def document_roots(patterns: tuple[str, ...]) -> list[str]:
+    """
+    Reduce [paths] allow globs to directories a caller can pass through.
+
+    A glob is not an argument: `pdf_corpus_overview("/data/pdfs/**")`
+    resolves nothing, so reporting the raw patterns alone would leave the
+    caller to parse them. For each pattern, keep the longest leading run of
+    segments that contains no glob metacharacter, and resolve that to a
+    directory:
+
+    - it is a directory (`/data/pdfs/**` -> `/data/pdfs`, and
+      `~/Documents/*.pdf` -> `~/Documents`, since the globbed segment ends
+      the literal run): report it;
+    - it is an existing FILE (an exact-file allow rule): report its parent,
+      so the caller still learns where to look;
+    - it does not exist: drop it.
+
+    The parent fallback is deliberately limited to the file case. Applying it
+    to a missing path would turn `/data/pdfs/gone/**` into `/data/pdfs`,
+    advertising a root wider than the rule that produced it. Under-reporting
+    is safe here (the caller can still pass any path it already knows, and
+    check_path remains the authority); over-reporting points an agent at
+    files the allow list will refuse.
+
+    Dropping stale entries makes the result a floor rather than a mirror of
+    the config, which is why server_info reports allow_patterns alongside it.
+    """
+    roots: set[str] = set()
+    for pattern in patterns:
+        expanded = Path(pattern).expanduser()
+        literal_parts: list[str] = []
+        for part in expanded.parts:
+            if any(meta in part for meta in _GLOB_METACHARACTERS):
+                break
+            literal_parts.append(part)
+        if not literal_parts:
+            continue
+        candidate = Path(*literal_parts)
+        try:
+            if candidate.is_dir():
+                roots.add(str(candidate.resolve()))
+            elif candidate.is_file() and candidate.parent.is_dir():
+                roots.add(str(candidate.parent.resolve()))
+        except OSError:
+            # Unreadable or malformed path: treat as absent, same as a stale
+            # entry. Introspection must never raise.
+            continue
+    return sorted(roots)
+
+
+#: Folders named in the HTTP not-found hint; server_info lists them all.
+_HINT_MAX_ROOTS = 5
+
+
+def _http_not_found_hint() -> str:
+    """Paths resolve on the server, so say which ones exist there."""
+    roots = document_roots(pdf_config.path_allow_patterns)
+    url = "or an https:// URL the server can fetch"
+    if not roots:
+        return (
+            "Paths resolve on the server, not on your machine: pass a path "
+            f"that exists on the server, {url}."
+        )
+    shown = ", ".join(roots[:_HINT_MAX_ROOTS])
+    if len(roots) > _HINT_MAX_ROOTS:
+        shown += f" and {len(roots) - _HINT_MAX_ROOTS} more (see server_info)"
+    return (
+        "Paths resolve on the server, not on your machine: pass a path under "
+        f"{shown}, {url}."
+    )
+
+
+def _not_found_hint() -> str:
+    """Name the drop folder, creating it on this first need (issue #111).
+
+    Over HTTP there is no drop folder: the caller is on another machine and
+    cannot put a file here, so name what it can pass instead.
+    """
+    hint = "Check the path and that the file exists."
+    if not _INBOX_ENABLED:
+        return f"{hint} {_http_not_found_hint()}"
+    inbox = drop_folder()
+    if inbox is None:
+        return hint
+    try:
+        Path(inbox).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return hint
+    return (
+        f"{hint} If the file is on another machine (for example a chat upload "
+        f"in a cloud session), copy it to {inbox} on this machine under a "
+        "unique file name, then pass that path."
+    )
 
 
 def _clamp(value: int, minimum: int, maximum: int) -> int:

@@ -25,6 +25,7 @@ from pdf_mcp.extractor import (
     widen_to_token_bounds,
 )
 from pdf_mcp.embedder import DEFAULT_MODEL
+from pdf_mcp.layout_tables import LAYOUT_TABLE_VERSION
 from pdf_mcp.section_detector import Section
 
 logger = logging.getLogger(__name__)
@@ -256,6 +257,7 @@ _PER_DOC_TABLES = (
     "page_text",
     "page_images",
     "page_tables",
+    "page_layout_tables",
     "page_embeddings",
     "page_blocks",
     "page_renders",
@@ -959,6 +961,8 @@ class PDFCache:
                 conn.execute("DROP TABLE IF EXISTS page_blocks")
                 # Head text and term counts derive from page_text.
                 conn.execute("DROP TABLE IF EXISTS doc_profiles")
+                # Table add-on cells are filled from the same page words.
+                conn.execute("DROP TABLE IF EXISTS page_layout_tables")
             if extraction_version < _EXTRACTION_VERSION:
                 conn.execute(f"PRAGMA user_version = {_EXTRACTION_VERSION}")
 
@@ -1111,6 +1115,21 @@ class PDFCache:
 
                 CREATE INDEX IF NOT EXISTS idx_page_tables_path
                     ON page_tables(file_path);
+
+                -- Opt-in table add-on (layout_tables.py): keyed by the
+                -- pinned model pair, merged with page_tables at response time.
+                CREATE TABLE IF NOT EXISTS page_layout_tables (
+                    file_path  TEXT    NOT NULL,
+                    page_num   INTEGER NOT NULL,
+                    model_id   TEXT    NOT NULL,
+                    file_mtime REAL    NOT NULL,
+                    data       TEXT    NOT NULL,
+                    extraction_version INTEGER NOT NULL,
+                    PRIMARY KEY (file_path, page_num, model_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_page_layout_tables_path
+                    ON page_layout_tables(file_path);
 
                 -- Page embeddings cache (raw float32 BLOBs for semantic search)
                 CREATE TABLE IF NOT EXISTS page_embeddings (
@@ -2632,6 +2651,41 @@ class PDFCache:
                 (path, page_num, mtime, json.dumps(tables), TABLE_EXTRACTION_VERSION),
             )
 
+    def get_layout_tables(
+        self, path: str, page_num: int, model_id: str
+    ) -> list[dict[str, Any]] | None:
+        """Cached add-on tables for a page, or None when absent or stale."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT data, file_mtime FROM page_layout_tables"
+                " WHERE file_path = ? AND page_num = ? AND model_id = ?"
+                " AND extraction_version = ?",
+                (path, page_num, model_id, LAYOUT_TABLE_VERSION),
+            ).fetchone()
+            if row is None or not self._is_cache_valid(path, row[1]):
+                return None
+            return cast(list[dict[str, Any]], json.loads(row[0]))
+
+    def save_layout_tables(
+        self, path: str, page_num: int, model_id: str, tables: list[dict[str, Any]]
+    ) -> None:
+        """Save add-on tables; [] means inference ran and found none."""
+        mtime, _ = self._get_file_info(path)
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO page_layout_tables"
+                " (file_path, page_num, model_id, file_mtime, data,"
+                " extraction_version) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    path,
+                    page_num,
+                    model_id,
+                    mtime,
+                    json.dumps(tables),
+                    LAYOUT_TABLE_VERSION,
+                ),
+            )
+
     # ==================== Embedding Operations ====================
 
     def get_page_embeddings(
@@ -3446,6 +3500,7 @@ class PDFCache:
             conn.execute("DELETE FROM page_text")
             conn.execute("DELETE FROM page_images")
             conn.execute("DELETE FROM page_tables")
+            conn.execute("DELETE FROM page_layout_tables")
             conn.execute("DELETE FROM page_embeddings")
             conn.execute("DELETE FROM doc_profiles")
             conn.execute("DELETE FROM section_embeddings")
@@ -3509,6 +3564,11 @@ class PDFCache:
 
             stats["total_tables"] = conn.execute(
                 "SELECT COALESCE(SUM(json_array_length(data)), 0) FROM page_tables"
+            ).fetchone()[0]
+
+            stats["total_layout_tables"] = conn.execute(
+                "SELECT COALESCE(SUM(json_array_length(data)), 0)"
+                " FROM page_layout_tables"
             ).fetchone()[0]
 
             stats["embedding_pages"] = conn.execute(

@@ -99,9 +99,10 @@ dependencies = [
     "pypdfium2>=4.30",
     # pdfplumber: MIT. Table detection.
     "pdfplumber>=0.11",
-    # pypdf: BSD-3. Content-stream access for tiling-pattern pages. Floor to clear
+    # pypdf: BSD-3. Content-stream access for tiling-pattern pages. Floor 7.2.0
+    # clears CVE-2026-150312 (CMap parsing memory), and with it the earlier
     # CVE-2026-119203 to CVE-2026-119209.
-    "pypdf>=6.21.4",
+    "pypdf>=7.2.0",
     # pytesseract: Apache-2.0. OCR, replacing PyMuPDF's Tesseract binding.
     "pytesseract>=0.3.10",
     # Runtime since the backend swap: pypdfium2 renders to a Pillow image and

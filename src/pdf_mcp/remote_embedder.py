@@ -50,6 +50,7 @@ import numpy as np
 # this budget.
 MAX_ATTEMPTS = 3
 _RETRY_BASE_DELAY = 0.5  # seconds, doubled each attempt, plus jitter
+_MAX_RETRY_AFTER = 60.0  # seconds; cap Retry-After to avoid overflow or long stalls
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 
@@ -154,7 +155,7 @@ def _post_with_retry(
                     pass  # not a numeric seconds value; fall through to backoff
                 else:
                     if math.isfinite(retry_delay):
-                        time.sleep(max(0.0, retry_delay))
+                        time.sleep(min(_MAX_RETRY_AFTER, max(0.0, retry_delay)))
                         continue
         if attempt < max_attempts - 1:
             delay = _RETRY_BASE_DELAY * (2**attempt) + random.uniform(0, 0.25)

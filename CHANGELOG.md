@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Fixed
+
+- **Remote embedding responses with duplicate, out-of-range, or non-finite values are now rejected.**
+  Duplicate or out-of-range `index` values (for example, a server returning `index: 0` for every item even in order) now raise `RemoteEmbeddingError` instead of silently misaligning cached vectors, alongside empty or non-finite (`NaN`/`inf`) vectors. Numeric `Retry-After` delays on retryable responses also ignore non-finite values and are capped at 60 seconds.
+
 ## [3.10.0] - 2026-12-20
 ### Added
 

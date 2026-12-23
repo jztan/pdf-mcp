@@ -257,6 +257,53 @@ class TestRetries:
         assert client.post.call_count == 2
         assert 0.0 in sleeps  # the Retry-After value was honored
 
+    @pytest.mark.parametrize("bad_header", ["nan", "inf", "-inf"])
+    def test_retries_on_429_ignoring_non_finite_retry_after(
+        self, monkeypatch, bad_header
+    ):
+        sleeps = []
+        monkeypatch.setattr(
+            "pdf_mcp.remote_embedder.time.sleep", lambda s: sleeps.append(s)
+        )
+        responses = [
+            _mock_response(
+                status_code=429,
+                text="rate limited",
+                headers={"Retry-After": bad_header},
+            ),
+            _mock_response(data=_embeddings_body([[1.0]])),
+        ]
+        with patch("httpx.Client") as mock_client:
+            client = mock_client.return_value.__enter__.return_value
+            client.post.side_effect = responses
+            arr = encode(["a"], _spec(batch_size=32, max_concurrency=1))
+        assert arr.shape == (1, 1)
+        assert client.post.call_count == 2
+        assert len(sleeps) == 1
+        assert 0.5 <= sleeps[0] <= 0.75  # fell back to exponential backoff
+
+    @pytest.mark.parametrize("huge_header", ["86400", "1e300"])
+    def test_retries_on_429_caps_oversized_retry_after(self, monkeypatch, huge_header):
+        sleeps = []
+        monkeypatch.setattr(
+            "pdf_mcp.remote_embedder.time.sleep", lambda s: sleeps.append(s)
+        )
+        responses = [
+            _mock_response(
+                status_code=429,
+                text="rate limited",
+                headers={"Retry-After": huge_header},
+            ),
+            _mock_response(data=_embeddings_body([[1.0]])),
+        ]
+        with patch("httpx.Client") as mock_client:
+            client = mock_client.return_value.__enter__.return_value
+            client.post.side_effect = responses
+            arr = encode(["a"], _spec(batch_size=32, max_concurrency=1))
+        assert arr.shape == (1, 1)
+        assert client.post.call_count == 2
+        assert sleeps == [60.0]
+
     def test_retries_on_5xx(self, monkeypatch):
         monkeypatch.setattr("pdf_mcp.remote_embedder.time.sleep", lambda s: None)
         responses = [

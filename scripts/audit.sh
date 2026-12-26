@@ -27,8 +27,18 @@
 # only reported clean. Prefer one version per package over a marker fork.
 #
 # Keep any ignore list here, in one place, so local preflight and CI cannot
-# drift. There are currently no ignored vulnerabilities.
+# drift. Each entry needs a reason and a removal condition.
+#
+# CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9): Pillow ImageMath integer divide/modulo
+# traps on INT32_MIN / -1. Affects every release through 13.0.0 with no fixed
+# version yet. Unreachable here: nothing in src/ or any runtime dependency
+# imports ImageMath (checked 2026-12-23). Remove once Pillow ships a fix and
+# the floor in pyproject.toml is raised to it.
 set -eo pipefail
+
+ignores=(
+  --ignore-vuln CVE-2026-137940
+)
 
 req="$(mktemp)"
 trap 'rm -f "$req"' EXIT
@@ -36,4 +46,4 @@ uv export --frozen --no-dev --no-emit-project --format requirements-txt -o "$req
 
 exec pip-audit \
   --vulnerability-service osv \
-  --requirement "$req" "$@"
+  --requirement "$req" "${ignores[@]}" "$@"

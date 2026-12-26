@@ -198,6 +198,44 @@ class TestBatching:
             with pytest.raises(RemoteEmbeddingError, match="inconsistent length"):
                 encode(["a", "b"], _spec(batch_size=32, max_concurrency=1))
 
+    def test_duplicate_index_raises(self):
+        body = {
+            "data": [
+                {"index": 0, "embedding": [1.0, 2.0]},
+                {"index": 0, "embedding": [3.0, 4.0]},
+            ]
+        }
+        with patch("httpx.Client") as mock_client:
+            client = mock_client.return_value.__enter__.return_value
+            client.post.return_value = _mock_response(data=body)
+            with pytest.raises(RemoteEmbeddingError, match="duplicate index"):
+                encode(["a", "b"], _spec(batch_size=32, max_concurrency=1))
+
+    @pytest.mark.parametrize("bad_index", [-1, 2, True, "0"])
+    def test_out_of_range_or_invalid_index_raises(self, bad_index):
+        body = {
+            "data": [
+                {"index": 0, "embedding": [1.0, 2.0]},
+                {"index": bad_index, "embedding": [3.0, 4.0]},
+            ]
+        }
+        with patch("httpx.Client") as mock_client:
+            client = mock_client.return_value.__enter__.return_value
+            client.post.return_value = _mock_response(data=body)
+            with pytest.raises(RemoteEmbeddingError, match="out-of-range index"):
+                encode(["a", "b"], _spec(batch_size=32, max_concurrency=1))
+
+    @pytest.mark.parametrize(
+        "bad_embedding", [None, [], [1.0, None], [1.0, float("nan")]]
+    )
+    def test_invalid_embedding_payload_raises(self, bad_embedding):
+        body = {"data": [{"index": 0, "embedding": bad_embedding}]}
+        with patch("httpx.Client") as mock_client:
+            client = mock_client.return_value.__enter__.return_value
+            client.post.return_value = _mock_response(data=body)
+            with pytest.raises(RemoteEmbeddingError):
+                encode(["a"], _spec(batch_size=32, max_concurrency=1))
+
 
 class TestRetries:
     def test_retries_on_429_honoring_retry_after(self, monkeypatch):
@@ -218,6 +256,53 @@ class TestRetries:
         assert arr.shape == (1, 1)
         assert client.post.call_count == 2
         assert 0.0 in sleeps  # the Retry-After value was honored
+
+    @pytest.mark.parametrize("bad_header", ["nan", "inf", "-inf"])
+    def test_retries_on_429_ignoring_non_finite_retry_after(
+        self, monkeypatch, bad_header
+    ):
+        sleeps = []
+        monkeypatch.setattr(
+            "pdf_mcp.remote_embedder.time.sleep", lambda s: sleeps.append(s)
+        )
+        responses = [
+            _mock_response(
+                status_code=429,
+                text="rate limited",
+                headers={"Retry-After": bad_header},
+            ),
+            _mock_response(data=_embeddings_body([[1.0]])),
+        ]
+        with patch("httpx.Client") as mock_client:
+            client = mock_client.return_value.__enter__.return_value
+            client.post.side_effect = responses
+            arr = encode(["a"], _spec(batch_size=32, max_concurrency=1))
+        assert arr.shape == (1, 1)
+        assert client.post.call_count == 2
+        assert len(sleeps) == 1
+        assert 0.5 <= sleeps[0] <= 0.75  # fell back to exponential backoff
+
+    @pytest.mark.parametrize("huge_header", ["86400", "1e300"])
+    def test_retries_on_429_caps_oversized_retry_after(self, monkeypatch, huge_header):
+        sleeps = []
+        monkeypatch.setattr(
+            "pdf_mcp.remote_embedder.time.sleep", lambda s: sleeps.append(s)
+        )
+        responses = [
+            _mock_response(
+                status_code=429,
+                text="rate limited",
+                headers={"Retry-After": huge_header},
+            ),
+            _mock_response(data=_embeddings_body([[1.0]])),
+        ]
+        with patch("httpx.Client") as mock_client:
+            client = mock_client.return_value.__enter__.return_value
+            client.post.side_effect = responses
+            arr = encode(["a"], _spec(batch_size=32, max_concurrency=1))
+        assert arr.shape == (1, 1)
+        assert client.post.call_count == 2
+        assert sleeps == [60.0]
 
     def test_retries_on_5xx(self, monkeypatch):
         monkeypatch.setattr("pdf_mcp.remote_embedder.time.sleep", lambda s: None)

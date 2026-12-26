@@ -29,6 +29,7 @@ client rather than a shared module global).
 
 from __future__ import annotations
 
+import math
 import random
 import time
 from dataclasses import dataclass
@@ -49,6 +50,7 @@ import numpy as np
 # this budget.
 MAX_ATTEMPTS = 3
 _RETRY_BASE_DELAY = 0.5  # seconds, doubled each attempt, plus jitter
+_MAX_RETRY_AFTER = 60.0  # seconds; cap Retry-After to avoid overflow or long stalls
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 
@@ -148,10 +150,13 @@ def _post_with_retry(
             retry_after = resp.headers.get("Retry-After")
             if retry_after is not None and attempt < max_attempts - 1:
                 try:
-                    time.sleep(max(0.0, float(retry_after)))
-                    continue
+                    retry_delay = float(retry_after)
                 except ValueError:
                     pass  # not a numeric seconds value; fall through to backoff
+                else:
+                    if math.isfinite(retry_delay):
+                        time.sleep(min(_MAX_RETRY_AFTER, max(0.0, retry_delay)))
+                        continue
         if attempt < max_attempts - 1:
             delay = _RETRY_BASE_DELAY * (2**attempt) + random.uniform(0, 0.25)
             time.sleep(delay)
@@ -201,15 +206,36 @@ def _embed_batch(
             f"embedding response returned {len(data)} vectors for "
             f"{len(texts)} inputs (model={spec.model!r})"
         )
-    try:
-        ordered = sorted(data, key=lambda item: item["index"])
-        rows: list[list[float]] = [item["embedding"] for item in ordered]
-    except (KeyError, TypeError) as exc:
-        raise RemoteEmbeddingError(
-            f"embedding response from {_redact_base_url(spec.base_url)} "
-            f"is missing 'index'/'embedding' fields: {exc!r}"
-        ) from exc
-    return rows
+    by_index: dict[int, list[float]] = {}
+    for item in data:
+        if not isinstance(item, dict) or "index" not in item or "embedding" not in item:
+            raise RemoteEmbeddingError(
+                f"embedding response from {_redact_base_url(spec.base_url)} "
+                "is missing 'index'/'embedding' fields"
+            )
+        idx = item["index"]
+        if (
+            isinstance(idx, bool)
+            or not isinstance(idx, int)
+            or not (0 <= idx < len(texts))
+        ):
+            raise RemoteEmbeddingError(
+                f"embedding response from {_redact_base_url(spec.base_url)} "
+                f"returned out-of-range index {idx!r} for {len(texts)} inputs"
+            )
+        if idx in by_index:
+            raise RemoteEmbeddingError(
+                f"embedding response from {_redact_base_url(spec.base_url)} "
+                f"returned duplicate index {idx}"
+            )
+        embedding = item["embedding"]
+        if not isinstance(embedding, list):
+            raise RemoteEmbeddingError(
+                f"embedding response from {_redact_base_url(spec.base_url)} "
+                f"returned non-list embedding at index {idx}"
+            )
+        by_index[idx] = embedding
+    return [by_index[i] for i in range(len(texts))]
 
 
 def _chunks(items: list[str], size: int) -> list[list[str]]:
@@ -268,19 +294,18 @@ def encode(texts: list[str], spec: RemoteSpec) -> Any:
 
     try:
         arr = np.array(flat_rows, dtype=np.float32)
-    except ValueError as exc:
-        # numpy>=1.24 raises rather than silently building an object array
-        # when row lengths differ -- e.g. one server response mixed
-        # dimensions mid-batch. Surface it as our own error type instead of
-        # a bare numpy ValueError so it matches every other failure mode
-        # here.
+    except (ValueError, TypeError) as exc:
+        # numpy>=1.24 raises ValueError rather than silently building an object
+        # array when row lengths differ, and TypeError when a cell is None or
+        # non-numeric. Surface both as our own error type so they match every
+        # other failure mode here.
         raise RemoteEmbeddingError(
             f"embedding response from {_redact_base_url(spec.base_url)} "
-            f"returned vectors of inconsistent length: {exc}"
+            f"returned vectors of inconsistent length or invalid values: {exc}"
         ) from exc
-    if arr.ndim != 2:
+    if arr.ndim != 2 or arr.shape[1] == 0 or not np.all(np.isfinite(arr)):
         raise RemoteEmbeddingError(
             f"embedding response from {_redact_base_url(spec.base_url)} "
-            f"produced ragged/empty vectors (shape={arr.shape})"
+            f"produced ragged, empty, or non-finite vectors (shape={arr.shape})"
         )
     return arr

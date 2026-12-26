@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Remote embedding responses with duplicate, out-of-range, or non-finite values are now rejected.**
-  Duplicate or out-of-range `index` values (for example, a server returning `index: 0` for every item even in order) now raise `RemoteEmbeddingError` instead of silently misaligning cached vectors, alongside empty or non-finite (`NaN`/`inf`) vectors. Numeric `Retry-After` delays on retryable responses also ignore non-finite values and are capped at 60 seconds.
+  Duplicate or out-of-range `index` values now raise `RemoteEmbeddingError`; before, they could silently misalign cached vectors. Empty and non-finite (`NaN`/`inf`) vectors raise it too. A server that returns `index: 0` for every item is now rejected even when its vectors are in order, which used to work: each item needs its own `index`, starting at 0. Numeric `Retry-After` delays on retryable responses also ignore non-finite values and are capped at 60 seconds ([#115](https://github.com/jztan/pdf-mcp/pull/115)).
 
 ### Security
 
@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CVE-2026-144966; reached via `fastmcp`). pdf-mcp never renders
   reStructuredText, so the affected writers were not reachable.
   Lockfile-only; the Claude Desktop bundle installs the locked versions.
+
+### Contributors
+
+- @TheCaptainUniverse: strict validation of remote embedding responses and a guard on non-finite `Retry-After` delays ([#115](https://github.com/jztan/pdf-mcp/pull/115))
 
 ## [3.10.0] - 2026-12-20
 ### Added

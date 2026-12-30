@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Security
+
+- **Corpus tools no longer reveal PDF names that your `[paths]` rules deny.**
+  `pdf_corpus_overview`, `pdf_corpus_warm` and `pdf_corpus_search` could be
+  pointed at a directory outside the allow list and returned the full paths
+  of the PDFs in it. File contents were never exposed. A directory outside
+  the allow list is now refused before it is read, with the same error
+  whether or not it exists. PDFs denied inside a directory you may read are
+  reported as a count, without names. If you passed the parent of an allowed
+  directory, pass the allowed directory itself (GHSA-qx7r-85g7-6pqj).
+
+### Contributors
+
+- @RoshiniMlakshmana: reported the corpus tools naming PDFs outside the `[paths]` allow list (GHSA-qx7r-85g7-6pqj)
+
 ## [3.10.1] - 2026-12-26
 ### Fixed
 

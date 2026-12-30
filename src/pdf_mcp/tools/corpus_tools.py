@@ -251,7 +251,9 @@ def pdf_corpus_warm(
           embeddable was embedded, which for a 'none' doc is nothing.
         - unprocessed: resolved paths not warmed (budget ran out, or
           a cached doc was invalidated mid-call); re-issue to continue
-        - skipped: [{path, reason}] for invalid/corrupt/denied files
+        - skipped: [{path, reason}] for invalid/corrupt/denied files;
+          denied PDFs found by a folder walk share one entry on the
+          folder, with a count and no names
         - warm_complete: True only when every file in the corpus is
           verified warm in the cache. This is the signal to loop on:
           per-doc status is re-read from the cache before it is
@@ -297,7 +299,10 @@ def pdf_corpus_warm(
     # Time spent queueing for the PDF lock comes out of the budget.
     budget = max(1.0, _clamp(budget_seconds, 1, 300) - lock_wait_seconds())
     res = corpus.resolve_corpus(
-        paths, recursive=recursive, check_path=_core.pdf_config.check_path
+        paths,
+        recursive=recursive,
+        check_path=_core.pdf_config.check_path,
+        check_dir=_core.corpus_dir_refusal,
     )
     if "error" in res:
         return res
@@ -437,7 +442,10 @@ def pdf_corpus_overview(
     # Time spent queueing for the PDF lock comes out of the budget.
     budget = max(1.0, _clamp(budget_seconds, 1, 300) - lock_wait_seconds())
     res = corpus.resolve_corpus(
-        paths, recursive=recursive, check_path=_core.pdf_config.check_path
+        paths,
+        recursive=recursive,
+        check_path=_core.pdf_config.check_path,
+        check_dir=_core.corpus_dir_refusal,
     )
     if "error" in res:
         return res
@@ -1289,7 +1297,10 @@ def pdf_corpus_search(
     budget = max(1.0, _clamp(budget_seconds, 1, 300) - lock_wait_seconds())
 
     res = corpus.resolve_corpus(
-        paths, recursive=recursive, check_path=_core.pdf_config.check_path
+        paths,
+        recursive=recursive,
+        check_path=_core.pdf_config.check_path,
+        check_dir=_core.corpus_dir_refusal,
     )
     if "error" in res:
         return res

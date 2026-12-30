@@ -563,8 +563,45 @@ def document_roots(patterns: tuple[str, ...]) -> list[str]:
     return sorted(roots)
 
 
-#: Folders named in the HTTP not-found hint; server_info lists them all.
+#: Folders named in an error hint; server_info lists them all.
 _HINT_MAX_ROOTS = 5
+
+
+def _shown_roots(roots: list[str]) -> str:
+    shown = ", ".join(roots[:_HINT_MAX_ROOTS])
+    if len(roots) > _HINT_MAX_ROOTS:
+        shown += f" and {len(roots) - _HINT_MAX_ROOTS} more (see server_info)"
+    return shown
+
+
+def corpus_dir_refusal(root: Path, source: str) -> dict[str, str] | None:
+    """Error payload for a corpus folder outside the allow list, else None.
+
+    `check_path` cannot decide this: `/docs/*` matches the files in `/docs`
+    but not `/docs` itself. A folder passes when it is, or sits under, a
+    directory some allow pattern starts from. That is wider than the
+    patterns (`/data/*/pub/*` starts from `/data`), so `check_path` still
+    decides per file. A pattern with no literal start (`*/docs/*`) can match
+    anywhere, so it bounds nothing here.
+    """
+    patterns = pdf_config.path_allow_patterns
+    if not patterns:
+        return None
+    for pattern in patterns:
+        first = Path(pattern).expanduser().parts[:1]
+        if first and any(meta in first[0] for meta in _GLOB_METACHARACTERS):
+            return None
+    roots = document_roots(patterns)
+    if any(root.is_relative_to(allowed) for allowed in roots):
+        return None
+    return {
+        "error": f"Directory not in allowed list: {source}",
+        "hint": (
+            f"Pass a folder under {_shown_roots(roots)}."
+            if roots
+            else "No folder in the [paths] allow list exists on this machine."
+        ),
+    }
 
 
 def _http_not_found_hint() -> str:
@@ -576,12 +613,9 @@ def _http_not_found_hint() -> str:
             "Paths resolve on the server, not on your machine: pass a path "
             f"that exists on the server, {url}."
         )
-    shown = ", ".join(roots[:_HINT_MAX_ROOTS])
-    if len(roots) > _HINT_MAX_ROOTS:
-        shown += f" and {len(roots) - _HINT_MAX_ROOTS} more (see server_info)"
     return (
         "Paths resolve on the server, not on your machine: pass a path under "
-        f"{shown}, {url}."
+        f"{_shown_roots(roots)}, {url}."
     )
 
 

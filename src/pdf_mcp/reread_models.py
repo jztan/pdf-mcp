@@ -115,6 +115,35 @@ def ensure(
     return "downloading", HINT
 
 
+def status(enabled: bool, *, cache_dir: Path | None = None) -> dict[str, Any]:
+    """Read-only state for server_info: never downloads, never hashes.
+
+    status is off | downloading | downloaded | failed | not_downloaded.
+    """
+    if not enabled:
+        return {"enabled": False, "status": "off"}
+    if _thread is not None and _thread.is_alive():
+        return {"enabled": True, "status": "downloading"}
+    if _failed:
+        return {"enabled": True, "status": "failed", "reason": _failed}
+    cache_dir = model_store._cache_dir if cache_dir is None else cache_dir
+    pins = load_pins()
+    if cache_dir is not None:
+        root = model_store.models_dir(cache_dir, pins["tag"])
+        try:
+            if all(
+                (root / a["file"]).stat().st_size == a["size"]
+                for a in pins["assets"].values()
+            ):
+                return {"enabled": True, "status": "downloaded"}
+        except OSError:
+            pass
+    out: dict[str, Any] = {"enabled": True, "status": "not_downloaded"}
+    if _last_error is not None:
+        out["reason"] = f"the last download failed ({_last_error})"
+    return out
+
+
 def _reset_for_tests() -> None:
     global _thread, _failed, _last_error  # noqa: PLW0603
     if _thread is not None:

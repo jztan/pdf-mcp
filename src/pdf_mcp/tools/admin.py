@@ -6,7 +6,7 @@ from typing import Any
 from .. import __version__
 from .. import corpus
 from .. import corpus_ocr
-from .. import model_store
+from .. import model_store, reread_models
 from .. import portable_tesseract
 from .. import updates
 from ..extractor import find_tesseract
@@ -84,6 +84,15 @@ def _live_features() -> dict[str, Any]:
             "[tables] layout_model = true or PDF_MCP_TABLE_MODEL=1, plus "
             "the pdf-mcp[tables] extra."
         ),
+        "reread": {
+            **reread_models.status(_core.TABLE_REREAD),
+            "description": (
+                "Opt-in re-read of numeric cells in scanned tables from the "
+                "page image, for pdf_read_pages. Turn on with [tables] "
+                "reread = true or PDF_MCP_TABLE_REREAD=1; needs the table "
+                "add-on."
+            ),
+        },
     }
     return features
 

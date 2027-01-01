@@ -7,6 +7,7 @@ here runs inside that worker process.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -18,6 +19,9 @@ from .reread_ink import level_page
 from .reread_reader import Reader
 from .reread_table import Band, Readers, reread_any_way, tesseract_reader
 
+#: Threads per reader: the same readings as one thread, in about half the time.
+THREADS = min(4, os.cpu_count() or 1)
+
 _readers: dict[tuple[str, str | None], Readers] = {}
 
 
@@ -26,8 +30,8 @@ def load_readers(models_dir: str, tesseract: str | None) -> Readers:
     key = (models_dir, tesseract)
     if key not in _readers:
         assets = reread_models.load_pins()["assets"]
-        main = Reader(str(Path(models_dir) / assets["main"]["file"]))
-        second = Reader(str(Path(models_dir) / assets["second"]["file"]))
+        main = Reader(str(Path(models_dir) / assets["main"]["file"]), THREADS)
+        second = Reader(str(Path(models_dir) / assets["second"]["file"]), THREADS)
         _readers[key] = Readers(
             lambda a: main.read(a)[0],
             lambda a: second.read(a)[0],
@@ -60,6 +64,8 @@ class PageReread:
         self.readers = readers
         self.words = [(*(float(v) * factor for v in w[:4]), *w[4:]) for w in words]
         self._page: np.ndarray | None = None
+        #: (box, way, re-read) of every table tried, for tests and scoring.
+        self.tried: list[tuple[list[float], str, Any]] = []
         self._turned: dict[str, Any] = {}
 
     def _columns_for(self, way: str, box: Sequence[float]) -> list[Band]:
@@ -94,6 +100,7 @@ class PageReread:
             self.readers,
             self._columns_for,
         )
+        self.tried.append((list(box), way, got))
         if got is None:
             return None
         cells, status = got.grids()

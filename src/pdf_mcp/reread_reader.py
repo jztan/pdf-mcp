@@ -94,11 +94,11 @@ def charset(metadata: dict[str, str]) -> list[str]:
 class Reader:
     """One recognition model, loaded once per process."""
 
-    def __init__(self, model_path: str) -> None:
+    def __init__(self, model_path: str, threads: int = 1) -> None:
         import onnxruntime as ort  # type: ignore[import-untyped]
 
         opt = ort.SessionOptions()
-        opt.intra_op_num_threads = 1
+        opt.intra_op_num_threads = threads
         self._session: Any = ort.InferenceSession(
             str(model_path), opt, providers=["CPUExecutionProvider"]
         )

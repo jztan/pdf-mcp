@@ -246,3 +246,14 @@ class TestExtractPage:
         words = [(60.0, 58.0, 90.0, 66.0, "Smelts")]
         got = layout_tables.extract_page(image, words, (0, 0, 600, 400), None, again)
         assert len(got) == 1 and "reread" not in got[0]
+
+
+class TestServerInfo:
+    def test_reports_the_switch_and_the_models(self, isolated_server, monkeypatch):
+        from pdf_mcp.tools.admin import server_info
+
+        off = server_info()["features"]["extraction"]["table_addon"]["reread"]
+        assert off["enabled"] is False and off["status"] == "off"
+        monkeypatch.setattr(_core, "TABLE_REREAD", True)
+        on = server_info()["features"]["extraction"]["table_addon"]["reread"]
+        assert on["enabled"] is True and on["status"] == "not_downloaded"

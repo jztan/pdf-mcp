@@ -380,6 +380,17 @@ class PDFConfig:
         )
 
     @property
+    def table_reread(self) -> bool | None:
+        """``[tables] reread``: None when absent. Malformed values fail loudly."""
+        value = self._data.get("tables", {}).get("reread")
+        if value is None or isinstance(value, bool):
+            return value
+        raise ValueError(
+            f"[tables] reread must be true or false in {self._config_path}, "
+            f"got {value!r}"
+        )
+
+    @property
     def update_check(self) -> bool | None:
         """``[updates] check``: None when absent. Malformed values fail loudly."""
         value = self._data.get("updates", {}).get("check")

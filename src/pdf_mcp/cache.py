@@ -258,6 +258,7 @@ _PER_DOC_TABLES = (
     "page_images",
     "page_tables",
     "page_layout_tables",
+    "page_reread_tables",
     "page_embeddings",
     "page_blocks",
     "page_renders",
@@ -963,6 +964,7 @@ class PDFCache:
                 conn.execute("DROP TABLE IF EXISTS doc_profiles")
                 # Table add-on cells are filled from the same page words.
                 conn.execute("DROP TABLE IF EXISTS page_layout_tables")
+                conn.execute("DROP TABLE IF EXISTS page_reread_tables")
             if extraction_version < _EXTRACTION_VERSION:
                 conn.execute(f"PRAGMA user_version = {_EXTRACTION_VERSION}")
 
@@ -1130,6 +1132,20 @@ class PDFCache:
 
                 CREATE INDEX IF NOT EXISTS idx_page_layout_tables_path
                     ON page_layout_tables(file_path);
+
+                -- Opt-in re-read of scanned table cells: one list per page,
+                -- aligned with that page's page_layout_tables entry.
+                CREATE TABLE IF NOT EXISTS page_reread_tables (
+                    file_path  TEXT    NOT NULL,
+                    page_num   INTEGER NOT NULL,
+                    model_id   TEXT    NOT NULL,
+                    file_mtime REAL    NOT NULL,
+                    data       TEXT    NOT NULL,
+                    PRIMARY KEY (file_path, page_num, model_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_page_reread_tables_path
+                    ON page_reread_tables(file_path);
 
                 -- Page embeddings cache (raw float32 BLOBs for semantic search)
                 CREATE TABLE IF NOT EXISTS page_embeddings (
@@ -2686,6 +2702,33 @@ class PDFCache:
                 ),
             )
 
+    def get_reread_tables(
+        self, path: str, page_num: int, key: str
+    ) -> list[dict[str, Any] | None] | None:
+        """Cached re-reads of a page's add-on tables, or None when absent or stale."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT data, file_mtime FROM page_reread_tables"
+                " WHERE file_path = ? AND page_num = ? AND model_id = ?",
+                (path, page_num, key),
+            ).fetchone()
+            if row is None or not self._is_cache_valid(path, row[1]):
+                return None
+            return cast("list[dict[str, Any] | None]", json.loads(row[0]))
+
+    def save_reread_tables(
+        self, path: str, page_num: int, key: str, rereads: list[dict[str, Any] | None]
+    ) -> None:
+        """Save one entry per add-on table of the page (None: not re-read)."""
+        mtime, _ = self._get_file_info(path)
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO page_reread_tables"
+                " (file_path, page_num, model_id, file_mtime, data)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (path, page_num, key, mtime, json.dumps(rereads)),
+            )
+
     # ==================== Embedding Operations ====================
 
     def get_page_embeddings(
@@ -3501,6 +3544,7 @@ class PDFCache:
             conn.execute("DELETE FROM page_images")
             conn.execute("DELETE FROM page_tables")
             conn.execute("DELETE FROM page_layout_tables")
+            conn.execute("DELETE FROM page_reread_tables")
             conn.execute("DELETE FROM page_embeddings")
             conn.execute("DELETE FROM doc_profiles")
             conn.execute("DELETE FROM section_embeddings")

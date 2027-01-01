@@ -291,8 +291,13 @@ def extract_page(
     words: Sequence[Word],
     page_rect: Sequence[float],
     sessions: Any,
+    reread: Any = None,
 ) -> list[dict[str, Any]]:
-    """Tables on one rendered page, native-shaped (the caller sets `index`)."""
+    """Tables on one rendered page, native-shaped (the caller sets `index`).
+
+    ``reread``, when given, is called with each table's box and columns in
+    points; what it returns is attached to the table as ``reread``.
+    """
     tables: list[dict[str, Any]] = []
     for box in find_tables(image, sessions):
         x0 = max(0, int(box[0] - PAD))
@@ -375,6 +380,13 @@ def extract_page(
                 "split_cells": 0,
             }
         )
+        if reread is not None:
+            try:
+                again = reread([v / SCALE for v in box], cols_pt)
+            except Exception:  # noqa: BLE001 - the re-read is an extra
+                again = None
+            if again:
+                tables[-1]["reread"] = again
     return tables
 
 
@@ -394,6 +406,8 @@ RECYCLE_PAGES = 10
 #: holds none of its memory (startup costs ~0.4 s).
 IDLE_SECONDS = 30.0
 PAGE_TIMEOUT = 120.0
+#: The same bound for a page whose tables are also re-read cell by cell.
+REREAD_PAGE_TIMEOUT = 600.0
 #: A models_dir that makes the child use a no-op session (tests only).
 STUB_MODELS = ":stub:"
 
@@ -425,6 +439,20 @@ class _NullSessions:
         )
 
 
+def _page_reread(
+    image: Any, words: Sequence[Word], sessions: Any, again: dict[str, Any]
+) -> Any:
+    """The per-table re-read for one page, from the parent's request."""
+    from . import reread_worker
+
+    width, height = again["size"]
+    grey = np.frombuffer(again["data"], dtype=np.uint8).reshape(height, width)
+    readers = reread_worker.load_readers(again["models"], again["tesseract"])
+    return reread_worker.PageReread(
+        image, grey, again["factor"], words, sessions, readers
+    )
+
+
 def _child_main(conn: Any, models_dir: str) -> None:
     from PIL import Image
 
@@ -440,10 +468,11 @@ def _child_main(conn: Any, models_dir: str) -> None:
             return
         if msg is None:
             return
-        mode, size, data, words, rect = msg
+        mode, size, data, words, rect, again = msg
         try:
             image = Image.frombytes(mode, size, data)
-            conn.send(("ok", extract_page(image, words, rect, sessions)))
+            reread = _page_reread(image, words, sessions, again) if again else None
+            conn.send(("ok", extract_page(image, words, rect, sessions, reread)))
         except Exception as exc:  # noqa: BLE001 - reported to the parent
             conn.send(("err", f"{type(exc).__name__}: {exc}"))
 
@@ -515,7 +544,12 @@ class _Worker:
         self.pages = 0
 
     def run(
-        self, image: Any, words: Sequence[Word], rect: Sequence[float], models_dir: str
+        self,
+        image: Any,
+        words: Sequence[Word],
+        rect: Sequence[float],
+        models_dir: str,
+        reread: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         with self.lock:
             if (
@@ -532,10 +566,12 @@ class _Worker:
                 image.tobytes(),
                 [tuple(w[:5]) for w in words],
                 tuple(rect),
+                reread,
             )
             try:
                 self.conn.send(msg)
-                answered = self.conn.poll(PAGE_TIMEOUT)
+                limit = REREAD_PAGE_TIMEOUT if reread else PAGE_TIMEOUT
+                answered = self.conn.poll(limit)
                 if answered:
                     status, payload = self.conn.recv()
             except (EOFError, OSError) as exc:
@@ -547,7 +583,7 @@ class _Worker:
             if not answered:
                 self._kill()
                 raise WorkerTimeout(
-                    f"table models took over {PAGE_TIMEOUT:.0f} s on this page"
+                    f"table models took over {limit:.0f} s on this page"
                 )
             self.pages += 1
             self._arm_idle_timer()
@@ -564,10 +600,23 @@ _WORKER = _Worker()
 
 
 def extract_page_isolated(
-    image: Any, words: Sequence[Word], rect: Sequence[float], models_dir: str
+    image: Any,
+    words: Sequence[Word],
+    rect: Sequence[float],
+    models_dir: str,
+    reread: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """extract_page in the recycled child process (in-process when ISOLATE
-    is False, as the tests run it)."""
+    is False, as the tests run it).
+
+    ``reread`` asks for the scanned-table re-read too: the page's grey
+    400 dpi render (``size``, ``data``), its ``factor`` against the page's
+    points, the reader ``models`` directory and the ``tesseract`` path.
+    """
     if not ISOLATE:
-        return extract_page(image, words, rect, Sessions.get(models_dir))
-    return _WORKER.run(image, words, rect, models_dir)
+        sessions = Sessions.get(models_dir)
+        if not reread:
+            return extract_page(image, words, rect, sessions)
+        again = _page_reread(image, words, sessions, reread)
+        return extract_page(image, words, rect, sessions, again)
+    return _WORKER.run(image, words, rect, models_dir, reread)

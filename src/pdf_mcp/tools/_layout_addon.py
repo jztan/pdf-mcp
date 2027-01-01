@@ -13,21 +13,71 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from .. import _core, layout_tables, model_store
+from .. import _core, layout_tables, model_store, reread_models
 from ..concurrency import yield_pdf_access
+from ..reread_ink import DPI as REREAD_DPI
+from ..reread_page import page_factor
 
 #: pdf_search runs the add-on on at most this many pages per call.
 ADDON_SEARCH_PAGE_CAP = 3
 
 
+#: Shown with every re-read table.
+REREAD_NOTE = (
+    "Numeric cells re-read from the page image; other cells keep the stored "
+    "text. 'confirmed' values were right about 99% of the time on test scans. "
+    "Check 'unconfirmed' values against the page before relying on them."
+)
+
+
 def _entry(
-    tables: list[dict[str, Any]], status: str, reason: str | None, t0: float
+    tables: list[dict[str, Any]],
+    status: str,
+    reason: str | None,
+    t0: float,
+    reread: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    out = {
         "tables": tables,
         "status": status,
         "reason": reason,
         "seconds": round(time.perf_counter() - t0, 3),
+    }
+    if reread:
+        out["reread"] = reread
+    return out
+
+
+def _with_reread(
+    tables: list[dict[str, Any]], rereads: list[dict[str, Any] | None]
+) -> list[dict[str, Any]]:
+    """New table dicts, each with its re-read (and the note) when it has one."""
+    out = []
+    for table, again in zip(tables, rereads):
+        out.append(
+            {**table, "reread": {**again, "note": REREAD_NOTE}} if again else table
+        )
+    return out
+
+
+def _reread_request(
+    local_path: str, page: Any, n: int, width: float, height: float, models: str
+) -> dict[str, Any]:
+    """The page's grey render and reader settings for the worker."""
+    from ..backend.raster import render_page
+    from ..extractor import find_tesseract
+
+    dpi = max(1, int(round(REREAD_DPI * page_factor(width, height))))
+    grey = render_page(local_path, n, dpi=dpi, grayscale=True).convert("L")
+    rot = page.rotation % 360
+    if rot:
+        grey = grey.rotate(rot, expand=True)
+    return {
+        "size": grey.size,
+        "data": grey.tobytes(),
+        "factor": dpi / REREAD_DPI,
+        "models": models,
+        "tesseract": find_tesseract(),
     }
 
 
@@ -36,6 +86,8 @@ def table_model_field(entry: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"status": entry["status"], "seconds": entry["seconds"]}
     if entry["reason"]:
         out["reason"] = entry["reason"]
+    if entry.get("reread"):
+        out["reread"] = entry["reread"]
     return out
 
 
@@ -49,6 +101,7 @@ class AddonCall:
 
     def __init__(self) -> None:
         self.model: tuple[str, Any] | None = None
+        self.readers: tuple[str, Any] | None = None
         self.attempts = 0
         self.failed: str | None = None
 
@@ -56,6 +109,11 @@ class AddonCall:
         if self.model is None:
             self.model = model_store.ensure()
         return self.model
+
+    def ensure_readers(self) -> tuple[str, Any]:
+        if self.readers is None:
+            self.readers = reread_models.ensure()
+        return self.readers
 
 
 def layout_tables_for_pages(
@@ -67,6 +125,7 @@ def layout_tables_for_pages(
     cap: int | None = None,
     page_sources: dict[int, str] | None = None,
     call: AddonCall | None = None,
+    reread_pages: set[int] | None = None,
 ) -> dict[int, dict[str, Any]]:
     """{page: {tables, status, reason, seconds}}; {} when the add-on is off.
 
@@ -74,6 +133,10 @@ def layout_tables_for_pages(
     no_text_layer | ocr_page. ``cap`` counts inference attempts, failed
     ones included; after the worker dies or times out, the rest of the
     call's pages are reported unavailable without running.
+
+    Pages in ``reread_pages`` (scans with a text layer) also get their
+    tables' numeric cells re-read when the re-read is switched on; an entry
+    then carries ``reread``: ran | cached | downloading | unavailable.
     """
     if not _core.TABLE_ADDON:
         return {}
@@ -88,10 +151,26 @@ def layout_tables_for_pages(
                 [], "ocr_page", "the table add-on reads the text layer only", t0
             )
             continue
+        again: str | None = None  # the reader models directory when re-reading
+        again_state: str | None = None
+        rkey = ""
+        if _core.TABLE_REREAD and reread_pages and n in reread_pages:
+            again_state, readers_dir = call.ensure_readers()
+            rkey = reread_models.cache_key(mid)
+            if again_state == "ready":
+                again = str(readers_dir)
         cached = cache.get_layout_tables(local_path, n, mid)
         if cached is not None:
-            out[n] = _entry(cached, "cached", None, t0)
-            continue
+            rereads = cache.get_reread_tables(local_path, n, rkey) if rkey else None
+            if rereads is not None and len(rereads) == len(cached):
+                out[n] = _entry(
+                    _with_reread(cached, rereads), "cached", None, t0, "cached"
+                )
+                continue
+            capped = cap is not None and call.attempts >= cap
+            if not again or not cached or state != "ready" or call.failed or capped:
+                out[n] = _entry(cached, "cached", None, t0, again_state)
+                continue
         if state != "ready":
             out[n] = _entry([], state, detail, t0)
             continue
@@ -142,16 +221,26 @@ def layout_tables_for_pages(
             )
             # In a recycled child process: in-process onnxruntime memory
             # grows without bound over many pages.
+            request = (
+                _reread_request(local_path, page, n, w, h, again) if again else None
+            )
             tables = layout_tables.extract_page_isolated(
-                image, words, (0.0, 0.0, w, h), str(detail)
+                image, words, (0.0, 0.0, w, h), str(detail), request
             )
         except Exception as exc:  # noqa: BLE001 - the add-on is optional
             if isinstance(exc, layout_tables.WorkerFailed):
                 call.failed = str(exc)
+            if cached is not None:  # only the re-read failed: keep the tables
+                out[n] = _entry(cached, "cached", None, t0, "unavailable")
+                continue
             out[n] = _entry(
                 [], "unavailable", f"the table add-on failed on this page: {exc}", t0
             )
             continue
+        rereads = [t.pop("reread", None) for t in tables]
         cache.save_layout_tables(local_path, n, mid, tables)
-        out[n] = _entry(tables, "ran", None, t0)
+        if again:
+            cache.save_reread_tables(local_path, n, rkey, rereads)
+            again_state = "ran"
+        out[n] = _entry(_with_reread(tables, rereads), "ran", None, t0, again_state)
     return out

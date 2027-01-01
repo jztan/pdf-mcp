@@ -12,7 +12,7 @@ from . import __version__
 from . import content_trust
 from . import corpus
 from .concurrency import yield_pdf_access
-from . import model_store, portable_tesseract
+from . import model_store, portable_tesseract, reread_models
 from . import updates
 from .cache import PDFCache
 from .config import PDFConfig
@@ -239,6 +239,9 @@ _OCR_AUTO_INSTALL = portable_tesseract.enabled(pdf_config.ocr_auto_install)
 # Opt-in table add-on ([tables] layout_model, or PDF_MCP_TABLE_MODEL=1).
 model_store.configure(cache.cache_dir)
 TABLE_ADDON = model_store.enabled(pdf_config.table_layout_model)
+# Opt-in re-read of scanned table cells ([tables] reread, or
+# PDF_MCP_TABLE_REREAD=1). It rides on the table add-on.
+TABLE_REREAD = TABLE_ADDON and reread_models.enabled(pdf_config.table_reread)
 
 
 def resolve_inbox(env: Mapping[str, str], configured: str | None) -> Path:

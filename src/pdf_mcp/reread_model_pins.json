@@ -1,0 +1,15 @@
+{
+  "tag": "ppocr-rec-v5en-c3461add-v6small-6f327246-onnx1",
+  "assets": {
+    "main": {
+      "file": "en_PP-OCRv5_rec_mobile.onnx",
+      "size": 7872351,
+      "sha256": "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8"
+    },
+    "second": {
+      "file": "PP-OCRv6_rec_small.onnx",
+      "size": 21234383,
+      "sha256": "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884"
+    }
+  }
+}

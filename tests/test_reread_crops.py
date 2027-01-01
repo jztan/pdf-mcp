@@ -67,6 +67,29 @@ class TestCropClean:
         assert crop is not None
         assert crop.shape == (28 + 12, 82 + 12)
 
+    def test_rule_joined_to_the_bottom_rule_is_blanked(self):
+        # Where a column rule meets the table's bottom rule the two are one
+        # wide mark; the rule must still leave the last line's picture.
+        page = _page()
+        page[60:300, 296:299] = 0  # a rule right of the number
+        page[300:303, 170:320] = 0  # the bottom rule it runs into
+        grown = rc.band_limits(ROWS, 2, 400 / S)
+        crop = rc.crop_clean(page, X0, X1, ROWS[2], grown, ROWS)
+        assert crop is not None
+        assert crop.shape == (28 + 12, 82 + 12)
+        assert (crop < 140).sum() == 4 * 16 * 28
+
+    def test_touching_lines_with_no_level_rule_stay_whole(self):
+        # Stems that touch from line to line (stacked brackets) make a tall
+        # wide mark too, but no level rule joins them: nothing is cut out.
+        page = _page()
+        page[90:270, 190:194] = 0  # a stem through all three lines
+        page[100:104, 190:200] = 0  # joined to the first digit of a line
+        page[160:164, 190:200] = 0
+        crop = self._crop(page)
+        assert crop is not None
+        assert (crop[:, :12] < 140).any()
+
     def test_leader_dot_at_the_end_is_blanked(self):
         page = _page()
         page[182:187, 184:189] = 0  # a small mark well left of the number

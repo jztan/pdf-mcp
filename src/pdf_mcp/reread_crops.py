@@ -13,7 +13,7 @@ import re
 
 import numpy as np
 
-from .reread_ink import DARK, SCALE as S, Marks, grow
+from .reread_ink import DARK, SCALE as S, Marks, grow, long_runs, spread
 
 MARGIN = 6
 Band = tuple[float, float]
@@ -59,6 +59,28 @@ def crop_plain(
     return _trim(a, ink)
 
 
+def _joined_rules(ink: np.ndarray, marks: Marks, h: float) -> np.ndarray:
+    """Upright rules that are one mark with a level rule.
+
+    Where a column rule meets the table's top or bottom rule the two form
+    one wide mark, which is no "tall and thin" mark and would stay in the
+    picture, to be read as a 1. Only a mark that also holds a long level
+    run is looked at, so lines of print that touch are left alone.
+    """
+    wide = (marks.height > 2 * h) & (marks.width >= 0.4 * h)
+    wide[0] = False
+    if not wide.any():
+        return np.zeros_like(ink)
+    lattice = ink & wide[marks.labels]
+    level = long_runs(lattice, int(min(2 * h, 0.8 * ink.shape[1])), 1)
+    ruled = np.zeros(marks.count + 1, bool)
+    ruled[np.unique(marks.labels[level])] = True
+    lattice &= ruled[marks.labels]
+    upright = long_runs(lattice, int(3 * h), 0)
+    out: np.ndarray = lattice & spread(upright, 2, 1)
+    return out
+
+
 def crop_clean(
     page: np.ndarray,
     x0: float,
@@ -79,6 +101,11 @@ def crop_clean(
         return None
     paper = int(np.median(win[~ink])) if (~ink).any() else 255
     marks = Marks(ink)
+    printed = ink
+    joined = _joined_rules(ink, marks, h)
+    if joined.any():
+        ink = ink & ~joined
+        marks = Marks(ink)
     drop = np.zeros(marks.count + 1, bool)
     # A rule also crosses the gaps between lines; stacked digits never do.
     gap = np.zeros(ink.shape[0], bool)
@@ -86,9 +113,10 @@ def crop_clean(
         lo_y = max(0, int(np.ceil(a * S)) + 2 - ta)
         gap[lo_y : max(0, int(b * S) - 2 - ta)] = True
     if gap.sum() >= h / 2:
-        rule_cols = (ink[gap].mean(0) > 0.6) & (ink.mean(0) > 0.6)
+        rule_cols = (printed[gap].mean(0) > 0.6) & (printed.mean(0) > 0.6)
     else:
         rule_cols = np.zeros(ink.shape[1], bool)
+    rule_cols |= joined.any(0)
     for i in range(1, marks.count + 1):
         my0, my1, mx0, mx1 = marks.box[i]
         if my1 - my0 > 2 * h and mx1 - mx0 < 0.4 * h:
@@ -132,7 +160,7 @@ def crop_clean(
     if not keep:
         return None
     dropped = drop[marks.labels]
-    gone = grow(dropped & ink, 2)
+    gone = grow((dropped & ink) | joined, 2)
     kept = ink & ~dropped
     win[gone & ~kept] = paper
     r0, r1 = max(0, int(g0)), int(np.ceil(g1))

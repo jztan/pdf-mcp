@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 ENV_VAR = "PDF_MCP_TABLE_REREAD"
 PINS_PATH = Path(__file__).with_name("reread_model_pins.json")
 #: Bump when the re-read's output for the same page and models changes.
-REREAD_VERSION = 1
+REREAD_VERSION = 2
 HINT = "the re-read models (about 28 MB) are downloading; they are used once ready"
 
 _lock = threading.Lock()

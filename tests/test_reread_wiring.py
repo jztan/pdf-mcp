@@ -257,3 +257,152 @@ class TestServerInfo:
         monkeypatch.setattr(_core, "TABLE_REREAD", True)
         on = server_info()["features"]["extraction"]["table_addon"]["reread"]
         assert on["enabled"] is True and on["status"] == "not_downloaded"
+
+
+class _Heron:
+    """One query: a box over the page's upper half, scored as given."""
+
+    def __init__(self, table_score):
+        self.table_score = table_score
+
+    def heron(self, x):
+        logits = np.full((1, 1, 17), -9.0, dtype=np.float32)
+        p = self.table_score
+        logits[0, 0, layout_tables.HERON_TABLE] = np.log(p / (1 - p))
+        return logits, np.array([[[0.5, 0.25, 1.0, 0.5]]], dtype=np.float32)
+
+
+def _words(rows):
+    """Three words a line, down the page, in points."""
+    return [
+        (50.0 + 60 * j, 20.0 + 14 * i, 90.0 + 60 * j, 30.0 + 14 * i, w)
+        for i, row in enumerate(rows)
+        for j, w in enumerate(row)
+    ]
+
+
+class TestMissedTable:
+    NUMBERS = [["12.5", "48.1", "7.0"]] * 4
+    PROSE = [["the", "yields", "were"]] * 4
+
+    def _image(self):
+        from PIL import Image
+
+        scale = int(layout_tables.SCALE)
+        return Image.new("RGB", (300 * scale, 200 * scale), "white")
+
+    def test_low_scored_box_of_numbers_is_found(self):
+        got = layout_tables.find_missed_table(
+            self._image(), _words(self.NUMBERS), _Heron(0.2)
+        )
+        assert len(got) == 1
+
+    def test_box_of_prose_is_not_a_table(self):
+        assert not layout_tables.find_missed_table(
+            self._image(), _words(self.PROSE), _Heron(0.2)
+        )
+
+    def test_score_below_the_floor_is_ignored(self):
+        assert not layout_tables.find_missed_table(
+            self._image(), _words(self.NUMBERS), _Heron(0.05)
+        )
+
+    def test_only_tried_for_a_reread(self, monkeypatch):
+        seen = []
+        monkeypatch.setattr(layout_tables, "find_tables", lambda *a: [])
+        monkeypatch.setattr(
+            layout_tables, "find_missed_table", lambda *a: seen.append(1) or []
+        )
+        args = (self._image(), _words(self.NUMBERS), (0, 0, 300, 200), object())
+        layout_tables.extract_page(*args)
+        assert not seen
+        layout_tables.extract_page(*args, lambda box, cols: None)
+        assert seen
+
+    def test_found_table_is_filed_with_the_reread(
+        self, reread_on, tmp_path, monkeypatch
+    ):
+        path = _scan(tmp_path)
+        found = {**TABLE, "reread": dict(REREAD), "reread_only": "low_score"}
+        monkeypatch.setattr(
+            layout_tables,
+            "extract_page_isolated",
+            lambda *a: [dict(found)] if a[4] else [],
+        )
+        _, table = _addon_table(path)
+        assert table["reread_only"] == "low_score"
+        assert table["reread"]["note"] == _layout_addon.REREAD_NOTE
+        page, again = _addon_table(path)
+        assert page["table_model"]["reread"] == "cached"
+        assert again["reread"]["cells"] == REREAD["cells"]
+        # With the re-read off the add-on found nothing on this page.
+        monkeypatch.setattr(_core, "TABLE_REREAD", False)
+        page = pdf_read_pages(path, "1")["pages"][0]
+        assert not [t for t in page["tables"] if t.get("source") == "layout_model"]
+
+
+def _bare_scan(tmp_path):
+    """A full-page picture with no text at all."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    pix = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 61, 79), 0)
+    pix.clear_with(230)
+    page.insert_image(page.rect, pixmap=pix)
+    path = tmp_path / "bare.pdf"
+    doc.save(path)
+    doc.close()
+    return str(path)
+
+
+class TestNoTextLayer:
+    def test_table_without_stored_text_is_its_reread(self, monkeypatch):
+        from PIL import Image
+
+        scale = int(layout_tables.SCALE)
+        image = Image.new("RGB", (300 * scale, 200 * scale), "white")
+        box = [20.0 * scale, 20.0 * scale, 280.0 * scale, 180.0 * scale]
+        row = [0.0, 0.0, 260.0 * scale, 20.0 * scale]
+        col = [0.0, 0.0, 130.0 * scale, 160.0 * scale]
+        monkeypatch.setattr(layout_tables, "find_tables", lambda *a: [box])
+        monkeypatch.setattr(
+            layout_tables,
+            "structure",
+            lambda *a: [
+                (layout_tables.TATR_ROW, row),
+                (layout_tables.TATR_COLUMN, col),
+            ],
+        )
+        args = (image, [], (0, 0, 300, 200), object())
+        assert layout_tables.extract_page(*args) == []
+        (table,) = layout_tables.extract_page(*args, lambda b, c: dict(REREAD))
+        assert table["reread_only"] == "no_text"
+        assert table["header"] == REREAD["cells"][0]
+        assert table["rows"] == REREAD["cells"][1:]
+
+    def test_bare_scan_page_gets_the_reread_table(
+        self, reread_on, tmp_path, monkeypatch
+    ):
+        path = _bare_scan(tmp_path)
+        found = {**TABLE, "reread": dict(REREAD), "reread_only": "no_text"}
+        seen = []
+
+        def worker(image, words, rect, models_dir, reread=None):
+            seen.append(len(words))
+            return [dict(found)] if reread else []
+
+        monkeypatch.setattr(layout_tables, "extract_page_isolated", worker)
+        page, table = _addon_table(path)
+        assert seen == [0]
+        assert page["table_model"]["status"] == "no_text_layer"
+        assert page["table_model"]["reread"] == "ran"
+        assert table["reread"]["note"] == _layout_addon.REREAD_NOTE
+        page, _ = _addon_table(path)
+        assert page["table_model"]["reread"] == "cached" and seen == [0]
+        monkeypatch.setattr(_core, "TABLE_REREAD", False)
+        page = pdf_read_pages(path, "1")["pages"][0]
+        assert not page["tables"]
+        assert page["table_model"] == {
+            "status": "no_text_layer",
+            "seconds": page["table_model"]["seconds"],
+            "reason": "this page has no text layer",
+        }

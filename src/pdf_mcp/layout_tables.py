@@ -286,6 +286,81 @@ def resolve_header(
     return header, grid[top:], list(range(top, len(grid)))
 
 
+# A table Heron boxes but scores under another label (issue #117). Used only
+# for the re-read, and only on a page where Heron keeps no table at all.
+MISSED_T = 0.10
+MISSED_NUMBER_SHARE = 0.5
+MISSED_NUMBER_LINES = 3
+
+
+def _number_like(text: str) -> bool:
+    text = str(text).strip()
+    return bool(text) and 2 * sum(c.isdigit() for c in text) >= len(text)
+
+
+def find_missed_table(
+    image: Any, words: Sequence[Word], sessions: Any
+) -> list[list[float]]:
+    """Heron's best table-scored box that the stored text says holds numbers.
+
+    At least half the words inside are numbers and at least three lines hold
+    three or more numbers. At most one box, in image pixels.
+    """
+    x = np.asarray(image.resize((HERON_SIZE, HERON_SIZE)), dtype=np.float32) / 255.0
+    logits, boxes = sessions.heron(x.transpose(2, 0, 1)[None])
+    scores = (1 / (1 + np.exp(-logits[0])))[:, HERON_TABLE]
+    xyxy = _cxcywh_to_xyxy(boxes[0], image.width, image.height)
+    for q in np.argsort(-scores):
+        if scores[q] < MISSED_T:
+            break
+        box = [float(v) for v in xyxy[q]]
+        pt = [v / SCALE for v in box]
+        inside = [
+            w
+            for w in words
+            if pt[0] <= (w[0] + w[2]) / 2 <= pt[2]
+            and pt[1] <= (w[1] + w[3]) / 2 <= pt[3]
+        ]
+        numbers = sum(_number_like(str(w[4])) for w in inside)
+        if not inside or numbers < MISSED_NUMBER_SHARE * len(inside):
+            continue
+        lines = _text_lines(inside, pt[1], pt[3])
+        full = sum(sum(_number_like(str(w[4])) for w in ln) >= 3 for ln in lines)
+        if full >= MISSED_NUMBER_LINES:
+            return [box]
+    return []
+
+
+def _reread_only(
+    box: Sequence[float],
+    cols_pt: list[tuple[float, float]],
+    reread: Any,
+    why: str,
+) -> dict[str, Any] | None:
+    """A table that exists only as its re-read: header and rows are its text."""
+    if reread is None:
+        return None
+    try:
+        again = reread([v / SCALE for v in box], cols_pt)
+    except Exception:  # noqa: BLE001 - the re-read is an extra
+        return None
+    if not again or len(again["cells"]) < 2:
+        return None
+    header, body = again["cells"][0], again["cells"][1:]
+    return {
+        "bbox": [round(v / SCALE, 1) for v in box],
+        "row_count": 1 + len(body),
+        "col_count": len(header),
+        "header": header,
+        "rows": body,
+        "row_bboxes": [],
+        "columns_reliable": _columns_reliable(body, header=header),
+        "split_cells": 0,
+        "reread": again,
+        "reread_only": why,
+    }
+
+
 def extract_page(
     image: Any,
     words: Sequence[Word],
@@ -299,7 +374,12 @@ def extract_page(
     points; what it returns is attached to the table as ``reread``.
     """
     tables: list[dict[str, Any]] = []
-    for box in find_tables(image, sessions):
+    boxes = find_tables(image, sessions)
+    missed = False
+    if not boxes and reread is not None:
+        boxes = find_missed_table(image, words, sessions)
+        missed = bool(boxes)
+    for box in boxes:
         x0 = max(0, int(box[0] - PAD))
         y0 = max(0, int(box[1] - PAD))
         x1 = min(image.width, int(box[2] + PAD))
@@ -351,6 +431,11 @@ def extract_page(
         grid = [grid[i] for i in used]
         head_grid = [head_grid[i] for i in used]
         if not grid:
+            # No stored text under the table (a scan without a text layer):
+            # the re-read, when asked for, is all there is to return.
+            found = _reread_only(box, cols_pt, reread, "no_text")
+            if found:
+                tables.append(found)
             continue
         header_rows = [
             i
@@ -387,6 +472,13 @@ def extract_page(
                 again = None
             if again:
                 tables[-1]["reread"] = again
+        if missed:
+            # Kept only with a re-read, and marked: the caller files it with
+            # the re-read, never with the add-on's own tables.
+            if "reread" in tables[-1]:
+                tables[-1]["reread_only"] = "low_score"
+            else:
+                tables.pop()
     return tables
 
 

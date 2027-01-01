@@ -547,6 +547,13 @@ def pdf_read_pages(
             scan_layer = not ocr and _is_scan_with_text_layer(
                 text, page_images, page_rect_list
             )
+            # A scan with no text of its own (none at all, or ours from
+            # OCR) has nothing stored to check, but the image is there.
+            scan_bare = (
+                _core.TABLE_REREAD
+                and (page_source == "ocr" or not text.strip())
+                and _is_scan_with_text_layer("x", page_images, page_rect_list)
+            )
             addon = layout_tables_for_pages(
                 local_path,
                 doc,
@@ -554,7 +561,7 @@ def pdf_read_pages(
                 _core.cache,
                 page_sources={page_num: page_source} if page_source else None,
                 call=addon_call,
-                reread_pages={page_num} if scan_layer else None,
+                reread_pages={page_num} if scan_layer or scan_bare else None,
             ).get(page_num)
             if addon is not None:
                 page_tables = merge_tables(page_tables, addon["tables"])

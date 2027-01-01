@@ -60,6 +60,11 @@ def _with_reread(
     return out
 
 
+def _noted(tables: list[dict[str, Any] | None]) -> list[dict[str, Any]]:
+    """Tables only the re-read found, each re-read carrying the note."""
+    return [{**t, "reread": {**t["reread"], "note": REREAD_NOTE}} for t in tables if t]
+
+
 def _reread_request(
     local_path: str, page: Any, n: int, width: float, height: float, models: str
 ) -> dict[str, Any]:
@@ -146,11 +151,6 @@ def layout_tables_for_pages(
     out: dict[int, dict[str, Any]] = {}
     for n in page_nums:
         t0 = time.perf_counter()
-        if page_sources and page_sources.get(n) == "ocr":
-            out[n] = _entry(
-                [], "ocr_page", "the table add-on reads the text layer only", t0
-            )
-            continue
         again: str | None = None  # the reader models directory when re-reading
         again_state: str | None = None
         rkey = ""
@@ -159,16 +159,31 @@ def layout_tables_for_pages(
             rkey = reread_models.cache_key(mid)
             if again_state == "ready":
                 again = str(readers_dir)
-        cached = cache.get_layout_tables(local_path, n, mid)
+        # A page whose text is not the PDF's own: the add-on has no stored
+        # text to build tables from, so only the re-read can find any.
+        bare: tuple[str, str] | None = None
+        if page_sources and page_sources.get(n) == "ocr":
+            bare = ("ocr_page", "the table add-on reads the text layer only")
+            if not again:
+                out[n] = _entry([], *bare, t0, again_state)
+                continue
+        cached = None if bare else cache.get_layout_tables(local_path, n, mid)
         if cached is not None:
             rereads = cache.get_reread_tables(local_path, n, rkey) if rkey else None
-            if rereads is not None and len(rereads) == len(cached):
+            if rereads is not None and len(rereads) >= len(cached):
+                # Entries past the add-on's own tables are whole tables the
+                # re-read found on a page where the add-on found none.
+                found = [t for t in rereads[len(cached) :] if t]
                 out[n] = _entry(
-                    _with_reread(cached, rereads), "cached", None, t0, "cached"
+                    _with_reread(cached, rereads) + _noted(found),
+                    "cached",
+                    None,
+                    t0,
+                    "cached",
                 )
                 continue
             capped = cap is not None and call.attempts >= cap
-            if not again or not cached or state != "ready" or call.failed or capped:
+            if not again or state != "ready" or call.failed or capped:
                 out[n] = _entry(cached, "cached", None, t0, again_state)
                 continue
         if state != "ready":
@@ -193,10 +208,16 @@ def layout_tables_for_pages(
             continue
         try:
             page = doc[n]
-            words = page.get_text("words")
+            words = [] if bare else page.get_text("words")
             if not words:
-                out[n] = _entry([], "no_text_layer", "this page has no text layer", t0)
-                continue
+                bare = bare or ("no_text_layer", "this page has no text layer")
+                if not again:
+                    out[n] = _entry([], *bare, t0, again_state)
+                    continue
+                kept = cache.get_reread_tables(local_path, n, rkey)
+                if kept is not None:
+                    out[n] = _entry(_noted(kept), *bare, t0, "cached")
+                    continue
             if call.attempts:
                 yield_pdf_access()
             call.attempts += 1
@@ -237,10 +258,23 @@ def layout_tables_for_pages(
                 [], "unavailable", f"the table add-on failed on this page: {exc}", t0
             )
             continue
+        if bare:  # nothing of the add-on's own to cache for this page
+            only: list[dict[str, Any] | None] = [*tables]
+            cache.save_reread_tables(local_path, n, rkey, only)
+            out[n] = _entry(_noted(only), *bare, t0, "ran")
+            continue
+        found = [t for t in tables if t.get("reread_only")]
+        tables = [t for t in tables if not t.get("reread_only")]
         rereads = [t.pop("reread", None) for t in tables]
         cache.save_layout_tables(local_path, n, mid, tables)
         if again:
-            cache.save_reread_tables(local_path, n, rkey, rereads)
+            cache.save_reread_tables(local_path, n, rkey, rereads + found)
             again_state = "ran"
-        out[n] = _entry(_with_reread(tables, rereads), "ran", None, t0, again_state)
+        out[n] = _entry(
+            _with_reread(tables, rereads) + _noted(found),
+            "ran",
+            None,
+            t0,
+            again_state,
+        )
     return out

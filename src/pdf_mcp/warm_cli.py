@@ -44,7 +44,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import corpus
 from .cache import PDFCache
@@ -144,20 +144,33 @@ _POLL_SECONDS = 2.0
 
 
 def _fetch_table_models(cache_dir: Path) -> int:
-    """Block until the table add-on's models are downloaded and verified."""
+    """Block until the add-on's and the re-read's models are verified."""
     from . import model_store
 
+    from . import reread_models
+
     model_store.configure(cache_dir)
-    print("fetching the table models (~290 MB)...", flush=True)
-    while True:
-        state, detail = model_store.ensure()
-        if state == "ready":
-            print(f"table models ready: {detail}")
-            return 0
-        if state == "unavailable":
-            print(f"error: table models unavailable: {detail}", file=sys.stderr)
-            return 1
-        time.sleep(_POLL_SECONDS)
+    fetches: tuple[tuple[str, str, Callable[[], tuple[str, str | None]]], ...] = (
+        ("table models (~290 MB)", "table models", model_store.ensure),
+        # Small, and only read with [tables] reread on.
+        (
+            "re-read models (~28 MB)",
+            "re-read models",
+            lambda: reread_models.ensure(cache_dir=cache_dir),
+        ),
+    )
+    for what, name, ensure in fetches:
+        print(f"fetching the {what}...", flush=True)
+        while True:
+            state, detail = ensure()
+            if state == "ready":
+                print(f"{name} ready: {detail}")
+                break
+            if state == "unavailable":
+                print(f"error: {name} unavailable: {detail}", file=sys.stderr)
+                return 1
+            time.sleep(_POLL_SECONDS)
+    return 0
 
 
 def main(argv: "list[str] | None" = None) -> int:
@@ -177,8 +190,9 @@ def main(argv: "list[str] | None" = None) -> int:
         action="store_true",
         help=(
             "download the opt-in table add-on's models (~290 MB, "
-            "[tables] layout_model) now, so the first tool call does not "
-            "have to; waits until they are verified"
+            "[tables] layout_model) and the re-read's (~28 MB, [tables] "
+            "reread) now, so the first tool call does not have to; waits "
+            "until they are verified"
         ),
     )
     ap.add_argument(

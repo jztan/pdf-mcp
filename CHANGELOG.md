@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Added
+
+- **Optional re-read of scanned tables.** On a scanned page the table add-on
+  could only return the text the scanner's OCR left behind, and on old scans
+  its numbers are often wrong. Set `[tables] reread = true` (or
+  `PDF_MCP_TABLE_REREAD=1`) with the table add-on on, and `pdf_read_pages`
+  reads each numeric cell again from the page image. Each add-on table on a
+  scanned page gains `reread`: the re-read grid, and a status per cell
+  (`confirmed`, `unconfirmed` or `none`). `header` and `rows` keep the stored
+  text, so nothing you already read changes. A confirmed value can still be
+  wrong, and unconfirmed values should be checked against the page. Scans
+  with no text layer get their tables from the re-read alone. Numbers only,
+  off by default, and cached per page. `pdf-mcp-warm --table-models` now
+  fetches the two reader models (about 28 MB) as well
+  ([#117](https://github.com/jztan/pdf-mcp/issues/117)).
+
 ## [3.10.2] - 2027-01-02
 ### Security
 

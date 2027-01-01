@@ -9,9 +9,8 @@ than one OCR reader. This module decides what the re-read value is worth:
 - ``is_confirmed`` and ``table_refused`` give the per-cell and per-table
   verdicts behind ``reread_status``.
 
-"Confirmed" means a second source gave the same value. On test scans such
-values were right about 99% of the time; it is a strong signal, not a
-guarantee, so callers keep the stored text beside the re-read value.
+"Confirmed" means a second source gave the same value. It is a strong signal,
+not a guarantee, so callers keep the stored text beside the re-read value.
 """
 
 from __future__ import annotations

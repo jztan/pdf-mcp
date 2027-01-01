@@ -246,6 +246,14 @@ def pdf_read_pages(
             column's format (5-1, 51, O.1): [{text, bbox, expected, clip}].
             Render each clip to read the true value. A wrong digit in a
             well-formed cell is not flagged.
+        - pages[].tables[].reread: only with the opt-in re-read on
+            ([tables] reread), on add-on tables of scanned pages: {cells,
+            status, confirmed, unconfirmed, readers, turned?, note}.
+            cells is the table re-read from the page image (its own rows
+            and columns); status marks each cell confirmed, unconfirmed
+            or none. header and rows keep the stored text. A table with
+            reread_only has no stored text: its header and rows are the
+            re-read.
 
     Error contract: path/URL validation failures (file not found,
     invalid extension, blocked URL, HTTP fetch error, allow/deny rule)

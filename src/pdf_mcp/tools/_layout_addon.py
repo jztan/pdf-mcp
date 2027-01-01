@@ -24,9 +24,10 @@ ADDON_SEARCH_PAGE_CAP = 3
 
 #: Shown with every re-read table.
 REREAD_NOTE = (
-    "Numeric cells re-read from the page image; other cells keep the stored "
-    "text. 'confirmed' values were right about 99% of the time on test scans. "
-    "Check 'unconfirmed' values against the page before relying on them."
+    "Numeric cells were re-read from the page image; other cells keep the stored "
+    "text. A 'confirmed' value passed the available cross-checks but can still "
+    "be wrong. Check 'unconfirmed' values against the page before relying on "
+    "them."
 )
 
 

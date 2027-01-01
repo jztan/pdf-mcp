@@ -43,7 +43,10 @@ layout_model = true
 
 **`[paths]` / `[urls]`** — shell-glob allow/deny rules (`*` matches across path
 separators); `deny` wins when both match. Path matching operates on the resolved
-path after symlink expansion. A malformed config file prevents the server from
+path after symlink expansion. With an allow list set, corpus tools also refuse
+a directory that no allow pattern reaches, including the parent of an allowed
+one, and never name the PDFs the rules deny inside a directory they do read.
+A malformed config file prevents the server from
 starting — it never silently falls back to permissive.
 
 **`[paths] inbox`**: the drop folder `server_info` names as

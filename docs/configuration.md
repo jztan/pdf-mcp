@@ -39,6 +39,7 @@ check = false
 
 [tables]
 layout_model = true
+reread = true
 ```
 
 **`[paths]` / `[urls]`** — shell-glob allow/deny rules (`*` matches across path
@@ -72,7 +73,10 @@ under [Network requests](#network-requests) below.
 tables drawn without ruling lines. It needs the `pdf-mcp[tables]` extra and
 downloads two models (about 290 MB) on first use; see `pdf_read_pages` in
 [tool-reference.md](tool-reference.md). Off by default. Any value other than
-`true` or `false` stops the server from starting.
+`true` or `false` stops the server from starting. `reread = true` adds the
+opt-in re-read of scanned tables: numeric cells are read again from the page
+image and returned beside the stored text. It needs `layout_model = true` and
+downloads two more models (about 28 MB) on first use. Off by default.
 
 **`[embedding]`** — the semantic-search model; the default shown above is
 `BAAI/bge-small-en-v1.5`. See [docs/embedding-models.md](embedding-models.md)
@@ -188,6 +192,10 @@ PDF_MCP_OCR_AUTO_INSTALL=1
 # Opt-in table add-on: 1 = on (also true/yes/on). [tables] layout_model in
 # the config file wins.
 PDF_MCP_TABLE_MODEL=1
+
+# Opt-in re-read of scanned tables: 1 = on. Needs the table add-on on.
+# [tables] reread in the config file wins.
+PDF_MCP_TABLE_REREAD=1
 
 # Drop folder for files from another machine (stdio only). Overrides
 # [paths] inbox; unset = ~/pdf-mcp-inbox.
@@ -619,7 +627,7 @@ the server reads — run it once before a chat session so `pdf_search` /
 pdf-mcp-warm /path/to/reports/ --recursive
 pdf-mcp-warm doc1.pdf doc2.pdf --no-embeddings   # text only, skip vectors
 pdf-mcp-warm /path/to/reports/ --model BAAI/bge-small-en-v1.5
-pdf-mcp-warm --table-models   # fetch the table add-on's models now (~290 MB)
+pdf-mcp-warm --table-models   # fetch the table add-on's and re-read's models now (~320 MB)
 ```
 
 Embeddings **and** the section-granularity search index are both warmed
@@ -737,7 +745,10 @@ pdf-mcp works offline except for these:
   (about 290 MB) from `github.com/jztan/pdf-mcp-table-models` releases,
   checked against SHA-256 digests shipped in pdf-mcp, into
   `<cache dir>/models/`. Nothing downloads while the add-on is off.
-  `pdf-mcp-warm --table-models` fetches them ahead of time.
+  `pdf-mcp-warm --table-models` fetches them ahead of time. With
+  `[tables] reread = true` or `PDF_MCP_TABLE_REREAD=1` as well, the first
+  re-read downloads two text-reading models (about 28 MB) from the same
+  releases, checked the same way.
 - **Bundle first start:** the Claude Desktop bundle downloads uv from
   Astral's GitHub releases (`github.com/astral-sh/uv`, checked against a
   SHA-256 shipped in the bundle), then Python from Astral's

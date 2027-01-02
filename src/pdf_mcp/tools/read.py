@@ -246,6 +246,14 @@ def pdf_read_pages(
             column's format (5-1, 51, O.1): [{text, bbox, expected, clip}].
             Render each clip to read the true value. A wrong digit in a
             well-formed cell is not flagged.
+        - pages[].tables[].reread: only with the opt-in re-read on
+            ([tables] reread), on add-on tables of scanned pages: {cells,
+            status, confirmed, unconfirmed, readers, turned?, note}.
+            cells is the table re-read from the page image (its own rows
+            and columns); status marks each cell confirmed, unconfirmed
+            or none. header and rows keep the stored text. A table with
+            reread_only has no stored text: its header and rows are the
+            re-read.
 
     Error contract: path/URL validation failures (file not found,
     invalid extension, blocked URL, HTTP fetch error, allow/deny rule)
@@ -535,6 +543,25 @@ def pdf_read_pages(
             page_tables = table_results.get(page_num, [])
             # Opt-in table add-on: runs after this page's text exists, and
             # is merged with the native tables here, never in the cache.
+            _pr = doc[page_num].rect
+            page_rect_list = [
+                round(_pr.x0, 1),
+                round(_pr.y0, 1),
+                round(_pr.x1, 1),
+                round(_pr.y1, 1),
+            ]
+            # A scan's own text layer is the text worth checking: its
+            # tables can be re-read from the image when that is switched on.
+            scan_layer = not ocr and _is_scan_with_text_layer(
+                text, page_images, page_rect_list
+            )
+            # A scan with no text of its own (none at all, or ours from
+            # OCR) has nothing stored to check, but the image is there.
+            scan_bare = (
+                _core.TABLE_REREAD
+                and (page_source == "ocr" or not text.strip())
+                and _is_scan_with_text_layer("x", page_images, page_rect_list)
+            )
             addon = layout_tables_for_pages(
                 local_path,
                 doc,
@@ -542,6 +569,7 @@ def pdf_read_pages(
                 _core.cache,
                 page_sources={page_num: page_source} if page_source else None,
                 call=addon_call,
+                reread_pages={page_num} if scan_layer or scan_bare else None,
             ).get(page_num)
             if addon is not None:
                 page_tables = merge_tables(page_tables, addon["tables"])
@@ -556,14 +584,6 @@ def pdf_read_pages(
             # PDF_MCP_CACHE_DIR changes; basenames are content-addressed
             # and stable. Callers that need bytes locate the file under
             # `cache.images_dir` (reported by pdf_cache_stats).
-            _pr = doc[page_num].rect
-            page_rect_list = [
-                round(_pr.x0, 1),
-                round(_pr.y0, 1),
-                round(_pr.x1, 1),
-                round(_pr.y1, 1),
-            ]
-
             sanitized_images = []
             for img in page_images:
                 d = {
@@ -595,9 +615,7 @@ def pdf_read_pages(
                 page_result["source"] = page_source
             if addon is not None:
                 page_result["table_model"] = table_model_field(addon)
-            if not ocr and _is_scan_with_text_layer(
-                text, sanitized_images, page_rect_list
-            ):
+            if scan_layer:
                 scan_layer_pages.append(page_num + 1)
                 # Scanner OCR is the text worth auditing: a column of
                 # fixed-format decimals shows which cells it misread.

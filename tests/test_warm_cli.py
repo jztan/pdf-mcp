@@ -428,12 +428,28 @@ class TestTableModelsFlag:
     def test_table_models_flag(self, tmp_path, monkeypatch, capsys):
         from pdf_mcp import model_store, warm_cli
 
+        from pdf_mcp import reread_models
+
         states = iter([("downloading", "x"), ("ready", "/m/dir")])
+        again = iter([("downloading", "x"), ("ready", "/r/dir")])
         monkeypatch.setattr(model_store, "ensure", lambda **kw: next(states))
+        monkeypatch.setattr(reread_models, "ensure", lambda **kw: next(again))
         monkeypatch.setattr(warm_cli, "_POLL_SECONDS", 0.0)
         monkeypatch.setenv("PDF_MCP_CACHE_DIR", str(tmp_path))
         assert warm_cli.main(["--table-models"]) == 0
-        assert "/m/dir" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "/m/dir" in out and "/r/dir" in out
+
+    def test_reread_models_unavailable_exits_1(self, tmp_path, monkeypatch, capsys):
+        from pdf_mcp import model_store, reread_models, warm_cli
+
+        monkeypatch.setattr(model_store, "ensure", lambda **kw: ("ready", "/m"))
+        monkeypatch.setattr(
+            reread_models, "ensure", lambda **kw: ("unavailable", "offline")
+        )
+        monkeypatch.setenv("PDF_MCP_CACHE_DIR", str(tmp_path))
+        assert warm_cli.main(["--table-models"]) == 1
+        assert "re-read models unavailable: offline" in capsys.readouterr().err
 
     def test_table_models_unavailable_exits_1(self, tmp_path, monkeypatch, capsys):
         from pdf_mcp import model_store, warm_cli

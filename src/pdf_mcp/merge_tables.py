@@ -64,6 +64,8 @@ def merge(
         used_a.add(j)
         if _cells(out[i]) == _cells(extra[j]):
             out[i]["confirmed_by"] = "layout_model"
+            if "reread" in extra[j]:
+                out[i]["reread"] = extra[j]["reread"]
             collapsed.add(j)
             continue
         out[i]["group_id"] = extra[j]["group_id"] = next_group

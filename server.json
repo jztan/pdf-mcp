@@ -6,13 +6,13 @@
     "url": "https://github.com/jztan/pdf-mcp",
     "source": "github"
   },
-  "version": "3.10.1",
+  "version": "3.10.2",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "pdf-mcp",
-      "version": "3.10.1",
+      "version": "3.10.2",
       "transport": {
         "type": "stdio"
       },
@@ -36,8 +36,8 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/jztan/pdf-mcp/releases/download/v3.10.1/pdf-mcp-3.10.1.mcpb",
-      "fileSha256": "d6140670fb9f03987175eac93e162fc4bc4a88c759433aa4e726411deef5258a",
+      "identifier": "https://github.com/jztan/pdf-mcp/releases/download/v3.10.2/pdf-mcp-3.10.2.mcpb",
+      "fileSha256": "8150ef654b3cb1af96349c3b2d9f7447821dea100adfbc9e43009e6bcabe1e82",
       "transport": {
         "type": "stdio"
       }

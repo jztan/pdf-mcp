@@ -133,6 +133,25 @@ class TestRaisedDot:
     def test_no_mark(self):
         assert rc.raised_dot(_digits(None), "54") == "54"
 
+    def test_colon_is_not_a_point(self):
+        # 8:44 is a time: the upper dot has the lower one under it.
+        pic = _digits((22, 30, 38, 46))
+        pic[42:50, 38:46] = 0
+        assert rc.raised_dot(pic, "5:4") == "5:4"
+
+    def test_piece_of_a_broken_digit_is_not_a_point(self):
+        # The ball of a 2 broken off its stroke sits over the digit's own foot.
+        pic = _digits((14, 22, 38, 46))
+        pic[38:50, 36:50] = 0
+        assert rc.raised_dot(pic, "52") == "52"
+
+    def test_ball_over_its_own_digit_is_not_a_point(self):
+        # The ball of a 6 broken off its stroke sits over the 6's bowl, which
+        # is as tall as a digit.
+        pic = _digits((14, 22, 38, 46))
+        pic[26:50, 36:50] = 0
+        assert rc.raised_dot(pic, "56") == "56"
+
     def test_reading_with_a_point_or_comma_is_left_alone(self):
         pic = _digits((22, 30, 38, 46))
         assert rc.raised_dot(pic, "5.4") == "5.4"

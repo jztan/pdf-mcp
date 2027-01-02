@@ -170,9 +170,10 @@ def crop_clean(
 def raised_dot(picture: np.ndarray | None, reading: str | None) -> str | None:
     """Put back a decimal point printed above the baseline (5·4 read as 54).
 
-    A small round mark standing clear between two digits is a decimal
-    point. A dash is wider than it is tall and is left alone, and so is a
-    reading that already has a point or a comma.
+    A small round mark standing clear between two digits, with no other
+    ink above or below it, is a decimal point. A dash is wider than it is
+    tall and is left alone, and so is a reading that already has a point or
+    a comma.
     """
     if not reading or picture is None:
         return reading
@@ -199,14 +200,16 @@ def raised_dot(picture: np.ndarray | None, reading: str | None) -> str | None:
         if not (0.06 * h < k < 0.35 * h and 0.06 * h < w < 0.35 * h):
             continue
         if w < 1.6 * k and k < 1.8 * w and fill > 0.5 and 0.08 < c < 0.75:
-            left = [g for g in big if (g[0] + g[1]) / 2 < b[0]]
-            right = [g for g in big if (g[0] + g[1]) / 2 > b[1]]
-            if (
-                left
-                and right
-                and max(g[1] for g in left) <= b[0] + 1
-                and min(g[0] for g in right) >= b[1] - 1
+            # A point stands alone: ink above or below it makes it a colon's
+            # dot or a piece broken off a digit.
+            if any(
+                o is not b and o not in big and o[0] < b[1] and b[0] < o[1] for o in box
             ):
+                continue
+            # Every digit lies wholly to one side of it.
+            left = [g for g in big if g[1] <= b[0] + 1]
+            right = [g for g in big if g[0] >= b[1] - 1]
+            if left and right and len(left) + len(right) == len(big):
                 dots.append((len(left), len(right)))
     if len(dots) != 1:
         return reading

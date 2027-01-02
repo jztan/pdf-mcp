@@ -64,16 +64,17 @@ class TestResolveCorpus:
         assert "URL" in reasons
         assert "not found" in reasons
 
-    def test_check_path_denial_goes_to_skipped(self, corpus_dir):
+    def test_check_path_denial_is_counted_not_named(self, corpus_dir):
         def deny(path: str) -> None:
             raise ValueError("path denied by config")
 
         res = corpus.resolve_corpus(str(corpus_dir), check_path=deny)
-        # All three denied -> empty corpus is a call-level error,
-        # with the per-file reasons still reported.
+        # All three denied -> empty corpus is a call-level error that
+        # says how many were denied, without naming them.
         assert "error" in res
-        assert len(res["skipped"]) == 3
-        assert "denied" in res["skipped"][0]["reason"]
+        assert [s["path"] for s in res["skipped"]] == [str(corpus_dir.resolve())]
+        assert "3 PDF(s)" in res["skipped"][0]["reason"]
+        assert "alpha" not in str(res)
 
     def test_duplicate_paths_deduped(self, corpus_dir):
         p = str(corpus_dir / "alpha.pdf")
@@ -139,7 +140,7 @@ class TestOverCapListing:
         assert res["files_truncated"] is True
         assert res["subfolders"] == {"s": 5}
 
-    def test_denied_file_is_skipped_not_listed(self, tmp_path, monkeypatch):
+    def test_denied_file_is_counted_not_listed(self, tmp_path, monkeypatch):
         monkeypatch.setattr(corpus, "CORPUS_MAX_FILES", 2)
         _stub_pdfs(tmp_path, ["a.pdf", "b.pdf", "c.pdf", "secret.pdf"])
 
@@ -149,7 +150,9 @@ class TestOverCapListing:
 
         res = corpus.resolve_corpus(str(tmp_path), check_path=deny)
         assert res["files"] == ["a.pdf", "b.pdf", "c.pdf"]
-        assert [Path(s["path"]).name for s in res["skipped"]] == ["secret.pdf"]
+        assert [s["path"] for s in res["skipped"]] == [str(tmp_path.resolve())]
+        assert "1 PDF(s)" in res["skipped"][0]["reason"]
+        assert "secret.pdf" not in str(res)
 
     def test_explicit_list_over_cap_has_no_listing(self, tmp_path, monkeypatch):
         monkeypatch.setattr(corpus, "CORPUS_MAX_FILES", 2)

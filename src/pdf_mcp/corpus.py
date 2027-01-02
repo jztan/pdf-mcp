@@ -175,6 +175,17 @@ def _validate_file(
     return str(resolved), None
 
 
+def _is_denied(entry: str, check_path: Callable[[str], None] | None) -> bool:
+    """True when the [paths] rules refuse the file ``entry`` resolves to."""
+    if check_path is None:
+        return False
+    try:
+        check_path(str(Path(entry).resolve()))
+    except ValueError:
+        return True
+    return False
+
+
 def _over_cap_error(
     n_files: int,
     names: list[str] | None,
@@ -225,6 +236,7 @@ def resolve_corpus(
     paths: str | list[str],
     recursive: bool = False,
     check_path: Callable[[str], None] | None = None,
+    check_dir: Callable[[Path, str], dict[str, str] | None] | None = None,
 ) -> dict[str, Any]:
     """Resolve a directory or path list into a validated corpus.
 
@@ -234,6 +246,11 @@ def resolve_corpus(
     also lists the folder's PDFs, see ``_over_cap_error``). Directory mode is
     non-recursive by default and matches ``*.pdf`` case-insensitively;
     results are sorted for determinism.
+
+    ``check_dir(resolved_root, paths)`` runs before the folder is looked
+    at and may return an error payload to refuse it. A denied PDF found by
+    the walk is counted, never named: the caller did not supply that name,
+    so echoing it would disclose files the [paths] rules hide.
     """
     skipped: list[dict[str, str]] = []
     root: Path | None = None
@@ -252,6 +269,11 @@ def resolve_corpus(
         if not root.is_absolute():
             root = Path.cwd() / root
         root = root.resolve()
+        # Before is_dir(), so a refused folder reads the same whether or
+        # not it exists.
+        refusal = check_dir(root, paths) if check_dir is not None else None
+        if refusal is not None:
+            return dict(refusal)
         if not root.is_dir():
             return {
                 "error": f"Not a directory: {paths}",
@@ -264,6 +286,19 @@ def resolve_corpus(
         candidates = sorted(
             str(p) for p in walker if p.is_file() and p.suffix.lower() == ".pdf"
         )
+        visible = [c for c in candidates if not _is_denied(c, check_path)]
+        n_denied = len(candidates) - len(visible)
+        candidates = visible
+        if n_denied:
+            skipped.append(
+                {
+                    "path": str(root),
+                    "reason": (
+                        f"{n_denied} PDF(s) in this folder are denied by the"
+                        " [paths] rules and are not named"
+                    ),
+                }
+            )
     else:
         candidates = list(paths)
 
